@@ -152,3 +152,93 @@ with a 0.297 ms maximum; this does not include all instrumentation overhead.
 
 There is enough CPU evidence to start the first scoped optimization when approved.
 No optimization or old-code deletion was made during this review.
+
+
+## Implementation of optimizations 1 and 2
+
+Implemented after authorization, in `src/voxel/far_terrain/near_coverage.rs`.
+
+- Column membership and ownership are cached. Component changes, membership
+  changes, asset edits, and readiness results mark affected columns for update.
+  The mask is rebuilt/uploaded only when ownership actually changes.
+- Map membership reconciliation still scans the authoritative maps when they
+  change during streaming. This is not a complete streaming optimization.
+- Main/render worlds exchange batches through a short-held mailbox; ownership
+  construction and render-readiness computation run outside the mutex.
+- Requests are gated by an extracted frame epoch. Revision-tagged replies reject
+  old mesh/material results, including in-place asset edits and world resets.
+- The renderer compares exact per-view specialization snapshots, watches unique
+  pipeline states and material availability, and observes mesh-resource changes.
+  It skips full drawable validation when those inputs are stable. This retains
+  a lightweight view-cache scan, rather than assuming readiness is permanent.
+- Pending uploads, shader recompilation, view changes/removal, hidden LODs,
+  remeshing, and world teardown remain covered by the readiness logic.
+
+Tracy names used for the baseline are preserved. New
+`near_coverage_membership_sync` and `near_render_revalidate` spans show when the
+more expensive reconciliation/validation paths run. Expect those paths to be
+infrequent in a settled idle scene; verify this in the next recording.
+
+Validation: all 83 library tests pass with Tracy enabled, including eight new
+coverage/readiness regression tests. Normal and Tracy builds are checked. A
+live GPU gameplay check and measured before/after frame-time comparison remain
+outstanding; no FPS improvement is claimed from unit tests.
+
+Repeat the same TEST-world idle/walk/dig recording with a new CSV filename, e.g.
+`BEVY_PROFILE_CSV=/tmp/bevy-profile-02.csv cargo run --release --features tracy`.
+Compare ownership construction, render waiting, render readiness work, and
+frame p95/p99 with test2. Also inspect loading/remeshing and near/far transitions
+for holes. Streaming budgets, tree shaders, and unrelated old code are unchanged.
+
+## Third capture — test3.tracy
+
+Reviewed `/Users/laruina/Desktop/test3.tracy`. This capture explicitly logs:
+`Cannot create frame CSV "/tmp/bevy-profile-02.csv": File exists (os error 17)`.
+The existing CSV is from an earlier launch and was excluded. Tracy recording
+and profiling messages remain usable. Use a fresh CSV filename for each launch,
+including retries made before connecting Tracy.
+
+Both recordings use TEST/1337, Metal, 2560×1440, scale 2, AutoNoVsync, with
+shadows/LOD/sky enabled. Idle entity counts match exactly: 22,502 real, 9,448 LOD,
+2,500 live far tiles, and all sampled queues empty. Camera directions, walking
+routes, durations, and digging workloads differ, so this is not a controlled
+end-to-end before/after benchmark. No GPU timing events are present.
+
+Mean CPU durations (ms per recorded call):
+
+| Span | test2 idle | test3 idle | test2 walk | test3 walk |
+| --- | ---: | ---: | ---: | ---: |
+| Ownership construction | 7.297 | 0.065 | 7.016 | 8.049 |
+| Render readiness computation | 4.196 | 0.270 | 3.547 | 6.937 |
+| Render lock acquisition | 1.955 | 0.0004 | 3.064 | 0.0007 |
+
+Idle caching and lock separation work. However, the current implementation's
+streaming path remains expensive: membership reconciliation runs on 5,274 of
+5,330 walking coverage calls (about 99%), averaging 7.112 ms per reconciliation.
+Full render validation runs 5,293 times versus 5,331 readiness calls (about 99%),
+averaging 5.788 ms per validation. The cache mostly misses while streaming, and
+new bookkeeping overhead makes these CPU paths more expensive in this recording.
+Lock-wait savings must not be added directly to compute-time changes across
+threads. It would be incorrect to declare the whole optimization a frame-time
+success based on the idle CPU improvement.
+
+For consistent frame pacing comparison, the following uses intervals between
+consecutive Tracy `finished frame` messages for BOTH recordings. These are render
+completion intervals, not GPU durations or raw app-frame CSV measurements.
+Only intervals wholly within a labeled segment are included. The dig segment in
+test3 runs to the capture's end (there is no final warmup marker).
+
+| Segment | test2 mean | test3 mean | test2 p95 | test3 p95 | test2 p99 | test3 p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle | 17.53 ms | 17.43 ms | 30.87 ms | 33.74 ms | 32.93 ms | 36.99 ms |
+| Walk | 15.44 ms | 17.28 ms | 31.06 ms | 35.79 ms | 35.05 ms | 41.65 ms |
+| Dig | 14.26 ms | 14.57 ms | 16.67 ms | 29.13 ms | 19.86 ms | 33.18 ms |
+
+There is no demonstrated overall smoothness improvement. Different scene views
+and workloads prevent attributing every frame-time difference to the code.
+The CPU traces do identify concrete remaining work within optimizations 1/2:
+replace full membership reconciliation during streaming with actual membership
+deltas, and limit render invalidation to affected candidates/materials/views.
+Preserve the short-held mailbox and idle fast path. Profile GPU/presentation
+separately to explain why removing idle CPU work did not improve idle pacing.
+No code was changed during this measurement review.

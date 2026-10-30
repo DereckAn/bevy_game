@@ -87,6 +87,9 @@ impl Plugin for FarTerrainPlugin {
             .insert_resource(readiness.clone())
             .insert_resource(near_readiness.clone())
             .init_resource::<NearCoverage>()
+            .init_resource::<NearState>()
+            .init_resource::<RequestEpoch>()
+            .add_plugins(ExtractResourcePlugin::<RequestEpoch>::default())
             .add_plugins(ExtractResourcePlugin::<NearCoverage>::default())
             .add_systems(
                 Update,
@@ -203,27 +206,10 @@ impl FromWorld for NearCoverage {
     }
 }
 
-/// Qué entidades del terreno cercano (LOD o chunk Real) se pueden dibujar YA con
-/// su malla actual: el mundo principal propone candidatos, el de render confirma.
-#[derive(Resource, Clone, Default)]
-struct NearReadiness(Arc<Mutex<NearReady>>);
-
-#[derive(Default)]
-struct NearReady {
-    /// Todas las entidades cercanas con malla, reescritas cada frame.
-    candidates: Vec<NearDrawable>,
-    /// Pares (entidad, malla) dibujables según el último frame de render; se
-    /// recalcula entero cada frame (una malla nueva tras cavar, un cambio de
-    /// vista o de material invalidan lo anterior).
-    ready: HashSet<(Entity, AssetId<Mesh>)>,
-}
-
-#[derive(Clone, Copy)]
-struct NearDrawable {
-    entity: Entity,
-    mesh: AssetId<Mesh>,
-    material: AssetId<ChunkMaterial>,
-}
+mod near_coverage;
+use near_coverage::{
+    mark_ready_near_entities, update_near_coverage, NearReadiness, NearState, RequestEpoch,
+};
 
 /// F6: teñir las teselas por nivel (depuración).
 #[derive(Resource, Default)]
@@ -447,147 +433,6 @@ fn swap_far_tiles(
     readiness.live_entities = tiles.values().filter(|tile| tile.is_live).map(|tile| tile.entity).collect();
 }
 
-/// Calcula qué columnas de chunk dibuja ya el terreno cercano y oculta las
-/// teselas de nivel 0 que quedan enteras bajo él (su shader no pintaría nada,
-/// pero escribir `frag_depth` desactiva el early-z y lo pagaría igual).
-///
-/// Una columna es del cercano si su LOD se puede dibujar (y no está oculto con
-/// F4), o si TODOS los chunks Real de su rango vertical están vacíos o se pueden
-/// dibujar ("se puede dibujar" = confirmado por `mark_ready_near_entities` con
-/// su malla actual). La visibilidad de los chunks Real NO cuenta: el culling de
-/// cámara los oculta y los vuelve a mostrar al girar, y la columna no debe
-/// cambiar de dueño por eso. Mientras no esté completa la dibuja el lejano: en
-/// la carga eso puede solaparse con sus chunks ya listos, pero no deja hueco.
-#[allow(clippy::too_many_arguments)]
-fn update_near_coverage(
-    mut coverage: ResMut<NearCoverage>,
-    near_readiness: Res<NearReadiness>,
-    column_lods: Res<ColumnLods>,
-    chunk_map: Res<ChunkMap>,
-    drawables: Query<(&Mesh3d, &MeshMaterial3d<ChunkMaterial>, &Visibility)>,
-    empty_chunks: Query<(), With<EmptyChunk>>,
-    world_kind: Res<WorldKind>,
-    far: Res<FarTiles>,
-    mut visibility: Query<&mut Visibility, (With<FarTile>, Without<MeshMaterial3d<ChunkMaterial>>)>,
-) {
-    let mut near = {
-        #[cfg(feature = "tracy")]
-        let _wait = info_span!("near_coverage_lock_wait").entered();
-        near_readiness.0.lock().unwrap()
-    };
-    #[cfg(feature = "tracy")]
-    let build_span = info_span!("near_coverage_ownership_build").entered();
-    let mut candidates = Vec::new();
-    let mut is_drawable = |entity: Entity, needs_visible: bool| {
-        let Ok((mesh, material, entity_visibility)) = drawables.get(entity) else {
-            return false;
-        };
-        candidates.push(NearDrawable { entity, mesh: mesh.id(), material: material.id() });
-        let is_hidden = needs_visible && *entity_visibility == Visibility::Hidden;
-        !is_hidden && near.ready.contains(&(entity, mesh.id()))
-    };
-
-    let mut owned: HashSet<IVec2> = column_lods
-        .columns
-        .iter()
-        .filter(|(_, entity)| is_drawable(**entity, true))
-        .map(|(column, _)| *column)
-        .collect();
-    let y_range = real_chunk_y_range(*world_kind);
-    let column_chunks = y_range.clone().count();
-    let mut complete_chunks: HashMap<IVec2, usize> = HashMap::new();
-    for (pos, entity) in &chunk_map.chunks {
-        // Sin atajo para columnas con LOD: sus chunks Real deben ir quedando
-        // confirmados para que, al retirarse el LOD, la columna siga cubierta.
-        if y_range.contains(&pos.y) && (empty_chunks.contains(*entity) || is_drawable(*entity, false)) {
-            *complete_chunks.entry(pos.xz()).or_default() += 1;
-        }
-    }
-    owned.extend(
-        complete_chunks
-            .into_iter()
-            .filter(|&(_, count)| count == column_chunks)
-            .map(|(column, _)| column),
-    );
-    near.candidates = candidates;
-    drop(near);
-    #[cfg(feature = "tracy")]
-    drop(build_span);
-    #[cfg(feature = "tracy")]
-    let _mask = info_span!("near_coverage_mask_and_visibility").entered();
-
-    let mut texels = vec![NOT_NEAR; (MASK_SIZE * MASK_SIZE) as usize];
-    for &column in &owned {
-        texels[mask_index(column)] = column;
-    }
-    if texels != coverage.texels {
-        coverage.texels = texels;
-        coverage.generation += 1;
-    }
-
-    for (key, tile) in &far.tiles {
-        if key.level != 0 || !tile.is_live {
-            continue;
-        }
-        let first = key.idx * LEVEL0_TILE_CHUNKS;
-        let is_fully_near = (0..LEVEL0_TILE_CHUNKS * LEVEL0_TILE_CHUNKS).all(|i| {
-            owned.contains(&(first + IVec2::new(i % LEVEL0_TILE_CHUNKS, i / LEVEL0_TILE_CHUNKS)))
-        });
-        let wanted = if is_fully_near { Visibility::Hidden } else { Visibility::Inherited };
-        if let Ok(mut tile_visibility) = visibility.get_mut(tile.entity) {
-            if *tile_visibility != wanted {
-                *tile_visibility = wanted;
-            }
-        }
-    }
-}
-
-/// Mundo de render, al final del frame: recalcula qué entidades cercanas se
-/// pueden dibujar con su malla actual: malla y material preparados, y en cada
-/// vista su pipeline compilada; si esa vista aún no la especializó (fuera de
-/// cámara), que otra entidad con su mismo material la tenga compilada allí.
-fn mark_ready_near_entities(
-    readiness: Res<NearReadiness>,
-    meshes: Res<RenderAssets<RenderMesh>>,
-    materials: Res<ErasedRenderAssets<PreparedMaterial>>,
-    view_pipelines: Res<SpecializedMaterialPipelineCache>,
-    pipeline_cache: Res<PipelineCache>,
-) {
-    let mut readiness = {
-        #[cfg(feature = "tracy")]
-        let _wait = info_span!("near_render_lock_wait").entered();
-        readiness.0.lock().unwrap()
-    };
-    #[cfg(feature = "tracy")]
-    let _work = info_span!("near_render_readiness_work").entered();
-    let NearReady { candidates, ready } = &mut *readiness;
-    let views: Vec<&SpecializedMaterialViewPipelineCache> = view_pipelines.values().collect();
-    let compiled_materials: Vec<HashSet<AssetId<ChunkMaterial>>> = views
-        .iter()
-        .map(|view| {
-            candidates
-                .iter()
-                .filter(|d| view_pipeline_state(view, d.entity, &pipeline_cache) == Some(true))
-                .map(|d| d.material)
-                .collect()
-        })
-        .collect();
-    ready.clear();
-    for drawable in candidates.iter() {
-        let is_pipeline_ready = !views.is_empty()
-            && views.iter().zip(&compiled_materials).all(|(view, compiled)| {
-                view_pipeline_state(view, drawable.entity, &pipeline_cache)
-                    .unwrap_or_else(|| compiled.contains(&drawable.material))
-            });
-        if is_pipeline_ready
-            && meshes.get(drawable.mesh).is_some()
-            && materials.get(drawable.material).is_some()
-        {
-            ready.insert((drawable.entity, drawable.mesh));
-        }
-    }
-}
-
 /// Mundo de render: escribe la máscara en su textura cuando hay una generación
 /// nueva (la `GpuImage` se crea una vez; aquí solo se reescriben sus texels).
 fn upload_near_coverage(
@@ -653,6 +498,9 @@ fn teardown_far_tiles(
     readiness: Res<FarReadiness>,
     mut coverage: ResMut<NearCoverage>,
     tiles: Query<Entity, With<FarTile>>,
+    near_readiness: Res<NearReadiness>,
+    mut near_state: ResMut<NearState>,
+    mut near_epoch: ResMut<RequestEpoch>,
 ) {
     for entity in &tiles {
         commands.entity(entity).despawn();
@@ -660,6 +508,7 @@ fn teardown_far_tiles(
     // Soltar las tareas en vuelo las cancela.
     *far = FarTiles::default();
     *readiness.0.lock().unwrap() = Readiness::default();
+    near_state.reset(&near_readiness, &mut near_epoch);
     coverage.texels.fill(NOT_NEAR);
     coverage.generation += 1;
 }
