@@ -267,6 +267,11 @@ impl Material for FarTileMaterial {
         _layout: &MeshVertexBufferLayoutRef,
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        #[cfg(feature = "tracy")]
+        crate::debug::gpu_profiling::isolate_fragment(
+            descriptor,
+            crate::debug::gpu_profiling::FragmentCategory::FarTerrain,
+        );
         descriptor.primitive.cull_mode = Some(Face::Front);
         Ok(())
     }

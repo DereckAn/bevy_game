@@ -182,6 +182,11 @@ fn trace(o: vec3<f32>, d: vec3<f32>) -> Hit {
 
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
+#ifdef PROFILE_SKIP_FRAGMENT
+    discard;
+    return FragmentOutput();
+#else
+
     let cell_m = tile.origin.w;
     let cam = view.world_position;
     let dir = normalize(in.world_position.xyz - cam);
@@ -228,4 +233,5 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     out.color = main_pass_post_lighting_processing(pbr_input, apply_pbr_lighting(pbr_input));
     out.depth = clip.z / clip.w;
     return out;
+#endif
 }

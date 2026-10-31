@@ -39,7 +39,7 @@ present mode/latency are not necessarily the platform's resolved display behavio
 3. In a **second terminal**, from this repository, start the helper:
 
    ```sh
-   python3 scripts/capture_metal.py --seconds 15 --delay 5
+   python3 scripts/capture_metal.py --seconds 5 --delay 5
    ```
 
    It finds a single running `bevy_game`, waits five seconds so you can restore
@@ -49,7 +49,7 @@ present mode/latency are not necessarily the platform's resolved display behavio
    its normal profiling authorization prompt on first use.
 
 4. Return to the game and walk continuously along a simple route for about
-   **25 seconds**, keeping camera turns limited. Do not dig or change F3/F4/F5.
+   **15 seconds**, keeping camera turns limited. Do not dig or change F3/F4/F5.
    **No F8 sequence is required for this single-activity native recording.**
    If Tracy is connected, save its concurrent CPU capture too.
 
@@ -94,3 +94,52 @@ additional targeted measurements only if the initial trace justifies them.
 
 The native smoke artifact is `/tmp/bevy-metal-probe-20261030.trace`. The probe is
 not the game world, and its durations are not useful as a performance baseline.
+
+
+## Independent opaque-fragment comparisons
+
+Available only with `--features tracy`, configured once at startup:
+
+| Variable (0 or 1) | Fragment work bypassed when 1 |
+| --- | --- |
+| `BEVY_PROFILE_SKIP_FAR` | Far raymarched terrain |
+| `BEVY_PROFILE_SKIP_TREES` | Analytic raycast tree proxies (not nearby mesh trees) |
+| `BEVY_PROFILE_SKIP_VOXELS` | Palette-extension chunk pixels, including nearby vegetation baked into chunks |
+
+Defaults are all 0. Restart to change; invalid values fail explicitly. The
+`PROFILE GPU isolation` startup log records all three switches in Tracy/stdout.
+Normal builds ignore these variables. Existing F3/F4/F5/F6 behavior is unchanged.
+
+These switches specialize the selected fragment shader to discard immediately.
+Draw submission, vertex work, resource residency, streaming and coverage tracking
+remain active. They do not estimate the total saving from removing a subsystem.
+Discard also removes depth/color occlusion, potentially increasing work behind
+the surface. Chunk shadow passes are retained. Differences are diagnostic, not
+additive predictions of achievable FPS gains or proof of a particular shader bug.
+Do not use these deliberately incomplete images as normal gameplay modes.
+
+First compare four runs **without native Metal recording**. Use TEST seed 1337,
+the same resolution, exact camera position and direction (a repeatable spawn view
+is simplest), and no movement. Wait for loading to settle before measuring.
+Keep Tracy connection state and all other toggles identical. For each row below,
+set the three flags explicitly; never accumulate disabled components:
+
+| Run | FAR | TREES | VOXELS |
+| --- | ---: | ---: | ---: |
+| baseline | 0 | 0 | 0 |
+| far | 1 | 0 | 0 |
+| trees | 0 | 1 | 0 |
+| voxels | 0 | 0 | 1 |
+
+Example baseline command (change the three flag values and CSV label per row):
+
+```sh
+BEVY_PROFILE_SKIP_FAR=0 BEVY_PROFILE_SKIP_TREES=0 BEVY_PROFILE_SKIP_VOXELS=0 BEVY_PROFILE_CSV="/tmp/bevy-baseline-$(date +%Y%m%d-%H%M%S).csv" cargo run --release --features tracy
+```
+
+After settling, press F8 once to start the `idle` segment, stay still for 20
+seconds, then press F8 again to end that segment and quit normally. Here F8 labels
+the CSV window; it does not start a native recording. Send the four CSV paths
+and matching Tracy files if connected. Repeat the baseline at the end if results
+suggest thermal drift. We will request a targeted **5-second** native recording
+only if these comparisons justify it; do not repeat a 45-second recording.

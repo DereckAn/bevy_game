@@ -24,6 +24,20 @@ pub type ChunkMaterial = ExtendedMaterial<StandardMaterial, PaletteExtension>;
 pub struct PaletteExtension {}
 
 impl MaterialExtension for PaletteExtension {
+    #[cfg(feature = "tracy")]
+    fn specialize(
+        _: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        crate::debug::gpu_profiling::isolate_fragment(
+            descriptor,
+            crate::debug::gpu_profiling::FragmentCategory::Voxels,
+        );
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         SHADER_PATH.into()
     }

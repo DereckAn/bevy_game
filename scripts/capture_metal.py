@@ -21,7 +21,7 @@ def positive(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pid", type=positive, help="game PID; otherwise detect a single bevy_game process")
-    parser.add_argument("--seconds", type=positive, default=15)
+    parser.add_argument("--seconds", type=positive, default=5)
     parser.add_argument("--delay", type=int, default=5, help="seconds to return focus to the game")
     parser.add_argument("--output", type=Path, help="new .trace path; defaults to a unique path in /tmp")
     parser.add_argument("--dry-run", action="store_true", help="print the command without recording or creating files")

@@ -109,6 +109,11 @@ fn cone_hit(o: vec3<f32>, d: vec3<f32>, bottom: f32, top: f32, radius: f32) -> H
 struct FragmentOutput { @location(0) color: vec4<f32>, @builtin(frag_depth) depth: f32 };
 @fragment
 fn fragment(v: VertexOutput) -> FragmentOutput {
+#ifdef PROFILE_SKIP_FRAGMENT
+    discard;
+    return FragmentOutput();
+#else
+
     let d=normalize(v.world_position-view.world_position);
     // Rebase at the proxy entry to keep cone coefficients small at distance.
     let camera_o=(view.world_position-v.tree.xyz)/v.tree.w;
@@ -152,4 +157,5 @@ fn fragment(v: VertexOutput) -> FragmentOutput {
     out.color=main_pass_post_lighting_processing(pbr,apply_pbr_lighting(pbr));
     out.depth=clip.z/clip.w;
     return out;
+#endif
 }
