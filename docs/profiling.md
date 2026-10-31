@@ -380,3 +380,79 @@ shader changes.
 The user confirmed that the digging flash is gone. Keep the staged mesh swap
 and the streaming delta changes. Further optimization should target measured
 remaining costs; no implementation changes were made during this capture review.
+
+## GPU/presentation measurement setup
+
+The native Metal profiling workflow is now in [gpu_profiling.md](gpu_profiling.md).
+The M3 Max advertises encoder timestamps, but a Bevy diagnostics experiment
+returned zero-duration samples and was removed. A native Instruments smoke
+capture produced 4,151 nonzero GPU intervals for an offscreen probe. The next
+step is a 45-second walking capture of the running game using
+`scripts/capture_metal.py`; a Tracy-only recording still lacks trustworthy GPU
+timings on this tested setup. No rendering optimization was applied here.
+
+
+## Fifth capture — test5.tracy / interrupted Metal recording
+
+`test5.tracy` is readable and confirms TEST seed 1337, 2560×1440,
+AutoNoVsync, and successful creation of
+`/tmp/bevy-profile-20261030-202323.csv`. All phases remain `warmup`, as
+expected without F8. The session contains menu and pause intervals, so whole-run
+averages are not comparable to the previous labeled walking segment.
+Whole-trace CPU zones still show substantial drawable preparation time:
+`prepare_windows` averages 6.517 ms across 9,951 calls, versus Update 1.294 ms
+across 9,952 calls. These are CPU durations, not GPU execution measurements.
+
+The Metal helper reports exit 130 after interruption during finalization.
+`/private/tmp/bevy-metal-20261030-202604-15230.trace` contains 8.4 GB of raw
+attachments but lacks the finalized template/metadata. Native xctrace export,
+also checked outside the sandbox, fails with `Document Missing Template Error`.
+The raw bundle is preserved; no GPU bottleneck conclusion can be drawn from it.
+
+The helper now defaults to 15 seconds and explicitly warns to wait for `Saved`
+after the recording time limit. The gameplay instructions use a shorter walking
+capture to reduce data volume. Repeat native capture before selecting GPU or
+presentation optimizations.
+
+
+## Sixth capture — completed native Metal recording
+
+Native capture `/private/tmp/bevy-metal-20261030-203308-16559.trace`
+completed successfully (exit 0); total recorder time including finalization was
+about 390 seconds. TOC and GPU/drawable-wait tables exported successfully.
+`test6.tracy` confirms TEST seed 1337, 2560×1440, AutoNoVsync and CSV
+`/tmp/bevy-profile-20261030-203247.csv`. No F8 activity segmentation was used.
+
+Analysis filters GPU rows to bevy_game PID 16492, nesting depth 0, and groups
+execution slices by channel, pass label, command buffer and encoder. Durations
+below are summed execution slices per encoder, not whole-frame wall time;
+vertex/fragment channels can overlap and must not be added as FPS predictions.
+
+| Pass/channel | Encoders | Mean ms | p95 ms |
+| --- | ---: | ---: | ---: |
+| Main opaque / fragment | 3019 | 6.665 | 9.374 |
+| Main opaque / vertex | 3023 | 1.781 | 2.099 |
+| Directional shadow cascade 1 / vertex | 3021 | 1.333 | 1.488 |
+| Directional shadow cascade 1 / fragment | 3021 | 0.601 | 0.677 |
+| Sky / fragment | 3007 | 0.445 | 0.511 |
+| Transparent / fragment | 3021 | 0.426 | 0.733 |
+
+Game-attributed GPU events span native time 0.304–46.236 seconds. Fragment
+channel interval union totals 26.167 seconds; main opaque fragment slices total
+20.121 seconds. Drawable waits contain 16,992 game-attributed intervals,
+25.612 seconds summed duration, p95 8.020 ms and max 34.788 ms. These are
+individual wait events (potentially multiple per frame), not frame durations.
+This confirms real drawable blocking but does not by itself distinguish GPU
+backpressure from display scheduling for each wait.
+
+Whole-Tracy averages: prepare_windows 6.265 ms, Update 1.468 ms, readiness
+1.202 ms. These cover a different, longer window including menu/pause; do not
+compare directly with native encoder averages or prior walking phases.
+
+Next priority: isolate opaque terrain, tree and voxel contributions with a
+controlled component comparison before choosing a shader change. The far-terrain
+shader has a 512-step cap; that is a possible investigation target, not evidence
+that all fragments execute 512 steps. Shadow cascade 1 is the next measured
+candidate; sky/postprocessing are lower priorities. No GPU optimization or
+quality reduction is implemented from this analysis. Native recording overhead
+and unlabeled user movement limit performance comparisons.

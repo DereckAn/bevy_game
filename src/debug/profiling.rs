@@ -123,11 +123,13 @@ fn record_frames(
     }
     if let Ok(window) = windows.single() {
         info!(
-            "PROFILE window: pixels={}x{} scale={} present_mode={:?}",
+            "PROFILE window: pixels={}x{} scale={} present_mode={:?} requested_max_frame_latency={:?} focused={}",
             window.physical_width(),
             window.physical_height(),
             window.scale_factor(),
-            window.present_mode
+            window.present_mode,
+            window.desired_maximum_frame_latency,
+            window.focused
         );
     }
     recording.samples.clear();

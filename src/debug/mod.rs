@@ -4,6 +4,8 @@
 
 #[cfg(feature = "tracy")]
 mod profiling;
+#[cfg(feature = "tracy")]
+pub mod gpu_profiling;
 
 use bevy::prelude::*;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
@@ -35,6 +37,7 @@ impl Plugin for DebugPlugin {
         {
             app.insert_resource(bevy::winit::WinitSettings::continuous());
             profiling::install(app);
+            app.add_plugins(gpu_profiling::GpuCapabilitiesPlugin);
         }
     }
 }
