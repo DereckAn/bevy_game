@@ -5,8 +5,40 @@
 //! visibility does not revoke ownership. Incomplete columns stay with the far
 //! terrain while uploads, remeshing, and pipeline compilation finish.
 use super::*;
+use crate::voxel::{ChunkMaterials, PendingChunkMesh, WaterMesh};
 use bevy::ecs::system::SystemParam;
 use bevy::render::{render_resource::CachedRenderPipelineId, view::RetainedViewEntity};
+
+#[cfg(feature = "tracy")]
+struct WorkProfile {
+    since: std::time::Instant,
+    frames: usize,
+    total: usize,
+    max: usize,
+}
+#[cfg(feature = "tracy")]
+impl Default for WorkProfile {
+    fn default() -> Self {
+        Self {
+            since: std::time::Instant::now(),
+            frames: 0,
+            total: 0,
+            max: 0,
+        }
+    }
+}
+#[cfg(feature = "tracy")]
+impl WorkProfile {
+    fn record(&mut self, stage: &str, processed: usize, population: usize) {
+        self.frames += 1;
+        self.total += processed;
+        self.max = self.max.max(processed);
+        if self.since.elapsed().as_secs_f32() >= 1.0 {
+            info!("PROFILE near_work: stage={} frames={} processed={} mean_per_frame={:.2} max_per_frame={} population={}", stage, self.frames, self.total, self.total as f64 / self.frames as f64, self.max, population);
+            *self = Self::default();
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Drawable {
@@ -43,6 +75,7 @@ struct Member {
 struct Mailbox {
     requests: VecDeque<(u64, Vec<Request>)>,
     results: VecDeque<Vec<(Drawable, bool)>>,
+    swaps: VecDeque<Vec<MeshSwap>>,
 }
 impl Mailbox {
     fn take_requests(&mut self, epoch: u64) -> Vec<Vec<Request>> {
@@ -63,6 +96,14 @@ enum Request {
     Reset,
     Remove(Entity),
     Upsert(Drawable),
+    Stage(MeshSwap),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MeshSwap {
+    previous: Drawable,
+    mesh: AssetId<Mesh>,
+    water: Option<AssetId<Mesh>>,
 }
 
 #[derive(Resource, Clone, Default, ExtractResource)]
@@ -78,6 +119,12 @@ pub(super) struct NearState {
     owned: HashSet<IVec2>,
     revision: u64,
     initialized: bool,
+    #[cfg(feature = "tracy")]
+    membership_profile: WorkProfile,
+    #[cfg(feature = "tracy")]
+    columns_profile: WorkProfile,
+    mesh_users: HashMap<AssetId<Mesh>, HashSet<Entity>>,
+    material_users: HashMap<AssetId<ChunkMaterial>, HashSet<Entity>>,
 }
 impl NearState {
     pub(super) fn reset(&mut self, readiness: &NearReadiness, epoch: &mut RequestEpoch) {
@@ -91,10 +138,40 @@ impl NearState {
         epoch.0 += 1;
         mailbox.requests.push_back((epoch.0, vec![Request::Reset]));
         mailbox.results.clear();
+        mailbox.swaps.clear();
+    }
+
+    fn insert(
+        &mut self,
+        entity: Entity,
+        slot: Slot,
+        dirty: &mut HashSet<IVec2>,
+        changed: &mut HashSet<Entity>,
+    ) {
+        self.columns
+            .entry(slot.column())
+            .or_default()
+            .insert(entity);
+        self.members.insert(
+            entity,
+            Member {
+                slot,
+                drawable: None,
+                empty: false,
+                hidden: false,
+                ready: false,
+            },
+        );
+        dirty.insert(slot.column());
+        changed.insert(entity);
     }
 
     fn remove(&mut self, entity: Entity, dirty: &mut HashSet<IVec2>, requests: &mut Vec<Request>) {
         if let Some(member) = self.members.remove(&entity) {
+            if let Some(d) = member.drawable {
+                remove_user(&mut self.mesh_users, d.mesh, entity);
+                remove_user(&mut self.material_users, d.material, entity);
+            }
             let column = member.slot.column();
             dirty.insert(column);
             if let Some(members) = self.columns.get_mut(&column) {
@@ -131,6 +208,19 @@ impl NearState {
             }
         }
         real == required_real
+    }
+}
+
+fn remove_user<K: Eq + std::hash::Hash>(
+    users: &mut HashMap<K, HashSet<Entity>>,
+    key: K,
+    entity: Entity,
+) {
+    if let Some(entities) = users.get_mut(&key) {
+        entities.remove(&entity);
+        if entities.is_empty() {
+            users.remove(&key);
+        }
     }
 }
 
@@ -176,25 +266,35 @@ pub(super) struct Changes<'w, 's> {
     removed_empty: RemovedComponents<'w, 's, EmptyChunk>,
     mesh_events: MessageReader<'w, 's, AssetEvent<Mesh>>,
     material_events: MessageReader<'w, 's, AssetEvent<ChunkMaterial>>,
+    changed_pending: Query<'w, 's, Entity, Changed<PendingChunkMesh>>,
+    pending: Query<'w, 's, &'static PendingChunkMesh>,
+    children: Query<'w, 's, &'static Children>,
+    water_children: Query<'w, 's, (), With<WaterMesh>>,
+    chunk_materials: Option<Res<'w, ChunkMaterials>>,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_near_coverage(
+    mut commands: Commands,
     mut coverage: ResMut<NearCoverage>,
     readiness: Res<NearReadiness>,
     mut state: ResMut<NearState>,
     mut epoch: ResMut<RequestEpoch>,
-    column_lods: Res<ColumnLods>,
-    chunk_map: Res<ChunkMap>,
+    mut column_lods: ResMut<ColumnLods>,
+    mut chunk_map: ResMut<ChunkMap>,
     world_kind: Res<WorldKind>,
     far: Res<FarTiles>,
     mut changes: Changes,
     mut visibility: Query<&mut Visibility, (With<FarTile>, Without<MeshMaterial3d<ChunkMaterial>>)>,
 ) {
-    let results = {
+    let (results, swaps) = {
         #[cfg(feature = "tracy")]
         let _wait = info_span!("near_coverage_lock_wait").entered();
-        std::mem::take(&mut readiness.0.lock().unwrap().results)
+        let mut mailbox = readiness.0.lock().unwrap();
+        (
+            std::mem::take(&mut mailbox.results),
+            std::mem::take(&mut mailbox.swaps),
+        )
     };
     #[cfg(feature = "tracy")]
     let work = info_span!("near_coverage_ownership_build").entered();
@@ -203,16 +303,14 @@ pub(super) fn update_near_coverage(
     let mut requests = Vec::new();
     let y_range = real_chunk_y_range(*world_kind);
 
-    // Reconcile membership only when the authoritative maps change. Streaming
-    // still scans the maps, but only affected entities/columns are re-evaluated.
-    if !state.initialized
-        || chunk_map.is_changed()
-        || column_lods.is_changed()
-        || world_kind.is_changed()
-    {
+    let real_changes = chunk_map.chunks.take_changes();
+    let lod_changes = column_lods.columns.take_changes();
+    #[cfg(feature = "tracy")]
+    let mut membership_count = real_changes.len() + lod_changes.len();
+    if !state.initialized || world_kind.is_changed() {
         #[cfg(feature = "tracy")]
         let _sync = info_span!("near_coverage_membership_sync").entered();
-        let desired: HashMap<Entity, Slot> = chunk_map
+        let desired: HashMap<_, _> = chunk_map
             .chunks
             .iter()
             .filter(|(pos, _)| y_range.contains(&pos.y))
@@ -224,6 +322,10 @@ pub(super) fn update_near_coverage(
                     .map(|(pos, entity)| (*entity, Slot::Lod(*pos))),
             )
             .collect();
+        #[cfg(feature = "tracy")]
+        {
+            membership_count = desired.len();
+        }
         let removed: Vec<_> = state
             .members
             .iter()
@@ -234,31 +336,32 @@ pub(super) fn update_near_coverage(
             state.remove(entity, &mut dirty, &mut requests);
         }
         for (entity, slot) in desired {
-            if state.members.contains_key(&entity) {
+            if !state.members.contains_key(&entity) {
+                state.insert(entity, slot, &mut dirty, &mut changed);
+            }
+        }
+        dirty.extend(state.columns.keys().copied());
+        state.initialized = true;
+    } else {
+        for (pos, old, new) in real_changes {
+            if !y_range.contains(&pos.y) {
                 continue;
             }
-            state
-                .columns
-                .entry(slot.column())
-                .or_default()
-                .insert(entity);
-            state.members.insert(
-                entity,
-                Member {
-                    slot,
-                    drawable: None,
-                    empty: false,
-                    hidden: false,
-                    ready: false,
-                },
-            );
-            changed.insert(entity);
-            dirty.insert(slot.column());
+            if let Some(entity) = old {
+                state.remove(entity, &mut dirty, &mut requests);
+            }
+            if let Some(entity) = new {
+                state.insert(entity, Slot::Real(pos), &mut dirty, &mut changed);
+            }
         }
-        if world_kind.is_changed() {
-            dirty.extend(state.columns.keys().copied());
+        for (pos, old, new) in lod_changes {
+            if let Some(entity) = old {
+                state.remove(entity, &mut dirty, &mut requests);
+            }
+            if let Some(entity) = new {
+                state.insert(entity, Slot::Lod(pos), &mut dirty, &mut changed);
+            }
         }
-        state.initialized = true;
     }
     changed.extend(changes.changed_meshes.iter());
     changed.extend(changes.changed_visibility.iter());
@@ -283,17 +386,21 @@ pub(super) fn update_near_coverage(
             _ => None,
         })
         .collect();
-    let mut invalidated = HashSet::new();
-    if !mesh_edits.is_empty() || !material_edits.is_empty() {
-        invalidated.extend(state.members.iter().filter_map(|(entity, member)| {
-            member
-                .drawable
-                .filter(|d| mesh_edits.contains(&d.mesh) || material_edits.contains(&d.material))
-                .map(|_| *entity)
-        }));
-        changed.extend(invalidated.iter().copied());
+    let mut invalidated: HashSet<Entity> = HashSet::new();
+    for id in mesh_edits {
+        if let Some(users) = state.mesh_users.get(&id) {
+            invalidated.extend(users);
+        }
     }
+    for id in material_edits {
+        if let Some(users) = state.material_users.get(&id) {
+            invalidated.extend(users);
+        }
+    }
+    changed.extend(invalidated.iter().copied());
+    let mut stage_entities: HashSet<_> = changes.changed_pending.iter().collect();
     for entity in changed {
+        stage_entities.insert(entity);
         if !state.members.contains_key(&entity) {
             continue;
         }
@@ -324,6 +431,20 @@ pub(super) fn update_near_coverage(
         } else {
             previous
         };
+        if replace {
+            if let Some(d) = previous {
+                remove_user(&mut state.mesh_users, d.mesh, entity);
+                remove_user(&mut state.material_users, d.material, entity);
+            }
+            if let Some(d) = next {
+                state.mesh_users.entry(d.mesh).or_default().insert(entity);
+                state
+                    .material_users
+                    .entry(d.material)
+                    .or_default()
+                    .insert(entity);
+            }
+        }
         let member = state.members.get_mut(&entity).unwrap();
         if member.empty != empty || member.hidden != hidden || replace {
             dirty.insert(member.slot.column());
@@ -339,6 +460,82 @@ pub(super) fn update_near_coverage(
     for batch in results {
         for (drawable, ready) in batch {
             state.apply_result(drawable, ready, &mut dirty);
+            stage_entities.insert(drawable.entity);
+        }
+    }
+    let mut committed = HashSet::new();
+    for batch in swaps {
+        for swap in batch {
+            let entity = swap.previous.entity;
+            stage_entities.insert(entity);
+            let Ok(pending) = changes.pending.get(entity) else {
+                continue;
+            };
+            if pending.mesh.id() != swap.mesh
+                || pending.water.as_ref().map(|m| m.id()) != swap.water
+            {
+                continue;
+            }
+            let Some(member) = state.members.get(&entity) else {
+                continue;
+            };
+            if member.drawable != Some(swap.previous) || !member.ready {
+                continue;
+            }
+            if pending.water.is_some() && changes.chunk_materials.is_none() {
+                continue;
+            }
+            // The renderer approved identical vertex layout/pipeline keys. Keep
+            // ownership while switching handles; do not expose unedited far terrain.
+            state.revision += 1;
+            let next = Drawable {
+                mesh: swap.mesh,
+                revision: state.revision,
+                ..swap.previous
+            };
+            remove_user(&mut state.mesh_users, swap.previous.mesh, entity);
+            state
+                .mesh_users
+                .entry(next.mesh)
+                .or_default()
+                .insert(entity);
+            state.members.get_mut(&entity).unwrap().drawable = Some(next);
+            commands
+                .entity(entity)
+                .insert(Mesh3d(pending.mesh.clone()))
+                .remove::<PendingChunkMesh>();
+            if let Ok(children) = changes.children.get(entity) {
+                for child in children.iter() {
+                    if changes.water_children.contains(child) {
+                        commands.entity(child).despawn();
+                    }
+                }
+            }
+            if let Some(water) = &pending.water {
+                commands.entity(entity).with_child((
+                    WaterMesh,
+                    Mesh3d(water.clone()),
+                    MeshMaterial3d(changes.chunk_materials.as_ref().unwrap().water_handle()),
+                    Transform::default(),
+                ));
+            }
+            requests.push(Request::Upsert(next));
+            committed.insert(entity);
+        }
+    }
+    for entity in stage_entities {
+        if committed.contains(&entity) {
+            continue;
+        }
+        let Ok(pending) = changes.pending.get(entity) else {
+            continue;
+        };
+        if let Some(previous) = state.members.get(&entity).and_then(|m| m.drawable) {
+            requests.push(Request::Stage(MeshSwap {
+                previous,
+                mesh: pending.mesh.id(),
+                water: pending.water.as_ref().map(|m| m.id()),
+            }));
         }
     }
     if !requests.is_empty() {
@@ -350,6 +547,17 @@ pub(super) fn update_near_coverage(
             .unwrap()
             .requests
             .push_back((epoch.0, requests));
+    }
+    #[cfg(feature = "tracy")]
+    {
+        let members = state.members.len();
+        let columns = state.columns.len();
+        state
+            .membership_profile
+            .record("membership_records", membership_count, members);
+        state
+            .columns_profile
+            .record("ownership_columns", dirty.len(), columns);
     }
     let mut ownership_changed = false;
     for column in dirty {
@@ -397,64 +605,192 @@ pub(super) fn update_near_coverage(
     }
 }
 
-// Exact snapshots, not hashes: detecting pipeline invalidation must not depend
-// on a fingerprint collision. Stable maps are compared without allocations.
-type ViewSnapshot = Vec<(MainEntity, u32, CachedRenderPipelineId)>;
+#[derive(Clone, Copy)]
+struct ViewEntry {
+    tick: u32,
+    pipeline: CachedRenderPipelineId,
+    material: AssetId<ChunkMaterial>,
+    compiled: bool,
+    seen: u64,
+}
+#[derive(Default)]
+struct ViewState {
+    entries: HashMap<Entity, ViewEntry>,
+    compiled: HashMap<AssetId<ChunkMaterial>, usize>,
+}
+impl ViewState {
+    fn witness(
+        &mut self,
+        material: AssetId<ChunkMaterial>,
+        add: bool,
+        changed: &mut HashSet<AssetId<ChunkMaterial>>,
+    ) {
+        if add {
+            let count = self.compiled.entry(material).or_default();
+            if *count == 0 {
+                changed.insert(material);
+            }
+            *count += 1;
+        } else if let Some(count) = self.compiled.get_mut(&material) {
+            *count -= 1;
+            if *count == 0 {
+                self.compiled.remove(&material);
+                changed.insert(material);
+            }
+        }
+    }
+}
+
+/// Collected before Bevy consumes ExtractedAssets during GPU preparation.
+#[derive(Resource, Default)]
+pub(super) struct MeshChanges(Vec<AssetId<Mesh>>);
+pub(super) fn collect_near_mesh_changes(
+    extracted: Res<bevy::render::render_asset::ExtractedAssets<RenderMesh>>,
+    mut changes: ResMut<MeshChanges>,
+) {
+    changes.0.clear();
+    changes.0.extend(
+        extracted
+            .added
+            .iter()
+            .chain(&extracted.modified)
+            .chain(&extracted.removed)
+            .copied(),
+    );
+}
+
 #[derive(Default)]
 pub(super) struct RenderState {
     candidates: HashMap<Entity, Drawable>,
-    ready: HashMap<Entity, Drawable>,
-    views: HashMap<RetainedViewEntity, ViewSnapshot>,
+    reported: HashMap<Entity, (Drawable, bool)>,
+    views: HashMap<RetainedViewEntity, ViewState>,
     pipelines: HashMap<CachedRenderPipelineId, bool>,
     materials: HashMap<AssetId<ChunkMaterial>, bool>,
+    mesh_users: HashMap<AssetId<Mesh>, HashSet<Entity>>,
+    material_users: HashMap<AssetId<ChunkMaterial>, HashSet<Entity>>,
+    dirty: HashSet<Entity>,
+    pending: HashSet<Entity>,
+    view_generation: u64,
+    staged: HashMap<Entity, MeshSwap>,
+    #[cfg(feature = "tracy")]
+    validation_profile: WorkProfile,
 }
-
 impl RenderState {
+    fn remove(&mut self, entity: Entity) {
+        if let Some(old) = self.candidates.remove(&entity) {
+            remove_user(&mut self.mesh_users, old.mesh, entity);
+            remove_user(&mut self.material_users, old.material, entity);
+            if !self.material_users.contains_key(&old.material) {
+                self.materials.remove(&old.material);
+            }
+        }
+        self.reported.remove(&entity);
+        self.staged.remove(&entity);
+        self.pending.remove(&entity);
+        self.dirty.remove(&entity);
+    }
+    fn upsert(&mut self, drawable: Drawable) {
+        self.remove(drawable.entity);
+        self.candidates.insert(drawable.entity, drawable);
+        self.mesh_users
+            .entry(drawable.mesh)
+            .or_default()
+            .insert(drawable.entity);
+        self.material_users
+            .entry(drawable.material)
+            .or_default()
+            .insert(drawable.entity);
+        self.materials.entry(drawable.material).or_insert(false);
+        self.dirty.insert(drawable.entity);
+    }
     fn refresh_views(
         &mut self,
         views: &SpecializedMaterialPipelineCache,
         is_pipeline_ready: impl Fn(CachedRenderPipelineId) -> bool,
         force: bool,
     ) -> bool {
-        let Self {
-            candidates,
-            views: snapshots,
-            pipelines: pipeline_states,
-            ..
-        } = self;
-        let old_len = snapshots.len();
-        snapshots.retain(|view, _| views.contains_key(view));
-        let mut changed = old_len != snapshots.len();
-        let mut view_changed = force || changed;
+        self.view_generation += 1;
+        let generation = self.view_generation;
+        let old_len = self.views.len();
+        self.views.retain(|id, _| views.contains_key(id));
+        let mut all_dirty = force || old_len != self.views.len();
+        let mut changed = all_dirty;
+        let mut fallback_changed = HashSet::new();
+        self.pipelines.clear();
         for (id, view) in views.iter() {
-            let entries = || {
-                view.iter()
-                    .filter(|(entity, _)| candidates.contains_key(&entity.id()))
-                    .map(|(entity, (tick, pipeline))| (*entity, tick.get(), *pipeline))
-            };
-            if !snapshots
-                .get(id)
-                .is_some_and(|old| old.iter().copied().eq(entries()))
-            {
-                snapshots.insert(*id, entries().collect());
-                view_changed = true;
-            }
-        }
-
-        if view_changed {
-            pipeline_states.clear();
-            for snapshot in snapshots.values() {
-                for (_, _, pipeline) in snapshot {
-                    pipeline_states.entry(*pipeline).or_insert(false);
+            all_dirty |= !self.views.contains_key(id);
+            let cached = self.views.entry(*id).or_default();
+            for (entity, (tick, pipeline)) in view.iter() {
+                let entity = entity.id();
+                let Some(drawable) = self.candidates.get(&entity) else {
+                    continue;
+                };
+                let compiled = *self
+                    .pipelines
+                    .entry(*pipeline)
+                    .or_insert_with(|| is_pipeline_ready(*pipeline));
+                let next = ViewEntry {
+                    tick: tick.get(),
+                    pipeline: *pipeline,
+                    compiled,
+                    material: drawable.material,
+                    seen: generation,
+                };
+                let previous = cached.entries.get(&entity).copied();
+                if previous.is_none_or(|old| {
+                    old.tick != next.tick
+                        || old.pipeline != next.pipeline
+                        || old.compiled != next.compiled
+                        || old.material != next.material
+                }) {
+                    changed = true;
+                    self.dirty.insert(entity);
+                    if previous.map(|old| (old.material, old.compiled))
+                        != Some((next.material, next.compiled))
+                    {
+                        if let Some(old) = previous.filter(|old| old.compiled) {
+                            cached.witness(old.material, false, &mut fallback_changed);
+                        }
+                        if compiled {
+                            cached.witness(next.material, true, &mut fallback_changed);
+                        }
+                    }
                 }
+                cached.entries.insert(entity, next);
+            }
+            let removed: Vec<_> = cached
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.seen != generation)
+                .map(|(entity, _)| *entity)
+                .collect();
+            for entity in removed {
+                let old = cached.entries.remove(&entity).unwrap();
+                if old.compiled {
+                    cached.witness(old.material, false, &mut fallback_changed);
+                }
+                self.dirty.insert(entity);
+                changed = true;
             }
         }
-        for (id, was_ready) in pipeline_states.iter_mut() {
-            let is_ready = is_pipeline_ready(*id);
-            changed |= *was_ready != is_ready;
-            *was_ready = is_ready;
+        if all_dirty {
+            self.dirty.extend(self.candidates.keys().copied());
         }
-        changed || view_changed
+        for material in fallback_changed {
+            if let Some(entities) = self.material_users.get(&material) {
+                self.dirty.extend(entities);
+            }
+        }
+        changed || all_dirty
+    }
+    fn pipeline_ready(&self, drawable: &Drawable) -> bool {
+        !self.views.is_empty()
+            && self.views.values().all(|view| {
+                view.entries.get(&drawable.entity).map_or_else(
+                    || view.compiled.contains_key(&drawable.material),
+                    |entry| entry.compiled,
+                )
+            })
     }
 }
 
@@ -466,112 +802,146 @@ pub(super) fn mark_ready_near_entities(
     pipelines: Res<PipelineCache>,
     mut state: Local<RenderState>,
     epoch: Res<RequestEpoch>,
+    mesh_changes: Res<MeshChanges>,
+    allocator: Res<bevy::render::mesh::allocator::MeshAllocator>,
 ) {
     let requests = {
         #[cfg(feature = "tracy")]
         let _wait = info_span!("near_render_lock_wait").entered();
-        // Only consume requests whose main-world frame has been extracted.
         readiness.0.lock().unwrap().take_requests(epoch.0)
     };
     #[cfg(feature = "tracy")]
     let _work = info_span!("near_render_readiness_work").entered();
-    let candidates_changed = !requests.is_empty();
-    let mut changed = candidates_changed || meshes.is_changed();
     for batch in requests {
         for request in batch {
             match request {
                 Request::Reset => *state = RenderState::default(),
-                Request::Remove(entity) => {
-                    state.candidates.remove(&entity);
-                    state.ready.remove(&entity);
-                }
-                Request::Upsert(drawable) => {
-                    state.candidates.insert(drawable.entity, drawable);
+                Request::Remove(entity) => state.remove(entity),
+                Request::Upsert(drawable) => state.upsert(drawable),
+                Request::Stage(swap) => {
+                    state.staged.insert(swap.previous.entity, swap);
                 }
             }
         }
     }
-    changed |= state.refresh_views(
+    state.refresh_views(
         &views,
         |id| pipelines.get_render_pipeline(id).is_some(),
-        candidates_changed,
+        false,
     );
-    if candidates_changed {
-        let ids: HashSet<_> = state.candidates.values().map(|d| d.material).collect();
-        state.materials.retain(|id, _| ids.contains(id));
-        for id in ids {
-            state.materials.entry(id).or_insert(false);
-        }
-    }
-    let RenderState {
-        candidates,
-        ready,
-        pipelines: pipeline_states,
-        materials: material_states,
-        ..
-    } = &mut *state;
-    for (id, was_ready) in material_states.iter_mut() {
-        let is_ready = materials.get(*id).is_some();
-        changed |= *was_ready != is_ready;
-        *was_ready = is_ready;
-    }
-    if !changed {
-        return;
-    }
-
-    #[cfg(feature = "tracy")]
-    let _validate = info_span!("near_render_revalidate").entered();
-
-    // Build fallback witnesses only on invalidation, and deduplicate pipeline
-    // lookups. An explicit uncompiled entity pipeline still overrides fallback.
-    let compiled: Vec<HashSet<AssetId<ChunkMaterial>>> = views
-        .values()
-        .map(|view| {
-            let mut found = HashSet::new();
-            for (entity, (_, pipeline)) in view.iter() {
-                if let Some(d) = candidates.get(&entity.id()) {
-                    if pipeline_states.get(pipeline) == Some(&true) {
-                        found.insert(d.material);
-                    }
+    {
+        let RenderState {
+            materials: statuses,
+            material_users,
+            mesh_users,
+            dirty,
+            pending,
+            ..
+        } = &mut *state;
+        for (id, was_ready) in statuses {
+            let ready = materials.get(*id).is_some();
+            if ready != *was_ready {
+                if let Some(users) = material_users.get(id) {
+                    dirty.extend(users);
                 }
+                *was_ready = ready;
             }
-            found
-        })
-        .collect();
-    let mut results = Vec::new();
-    for d in candidates.values() {
-        let pipeline_ready = drawable_pipeline_ready(d, &views, &compiled, pipeline_states);
-        let is_ready = pipeline_ready
-            && material_states.get(&d.material) == Some(&true)
-            && meshes.get(d.mesh).is_some();
-        let was_ready = ready.get(&d.entity) == Some(d);
-        if is_ready != was_ready {
-            results.push((*d, is_ready));
         }
-        if is_ready {
-            ready.insert(d.entity, *d);
-        } else {
-            ready.remove(&d.entity);
+        for id in &mesh_changes.0 {
+            if let Some(users) = mesh_users.get(id) {
+                dirty.extend(users);
+            }
+        }
+        dirty.extend(pending.iter().copied());
+    }
+    let mut results = Vec::new();
+    #[cfg(feature = "tracy")]
+    let mut validated = 0;
+    if !state.dirty.is_empty() {
+        #[cfg(feature = "tracy")]
+        let _validate = info_span!("near_render_revalidate").entered();
+        let dirty = std::mem::take(&mut state.dirty);
+        for entity in dirty {
+            let Some(d) = state.candidates.get(&entity).copied() else {
+                continue;
+            };
+            #[cfg(feature = "tracy")]
+            {
+                validated += 1;
+            }
+            let ready = state.pipeline_ready(&d)
+                && state.materials.get(&d.material) == Some(&true)
+                && mesh_prepared(d.mesh, &meshes, &allocator);
+            if state.reported.get(&entity) != Some(&(d, ready)) {
+                results.push((d, ready));
+                state.reported.insert(entity, (d, ready));
+            }
+            if ready {
+                state.pending.remove(&entity);
+            } else {
+                state.pending.insert(entity);
+            }
         }
     }
-    if !results.is_empty() {
-        readiness.0.lock().unwrap().results.push_back(results);
+    #[cfg(feature = "tracy")]
+    {
+        let candidates = state.candidates.len();
+        state
+            .validation_profile
+            .record("render_entities", validated, candidates);
+    }
+    let prepared: Vec<_> = state
+        .staged
+        .values()
+        .filter(|swap| {
+            if state.reported.get(&swap.previous.entity) != Some(&(swap.previous, true)) {
+                return false;
+            }
+            let (Some(old), Some(new)) = (meshes.get(swap.previous.mesh), meshes.get(swap.mesh))
+            else {
+                return false;
+            };
+            old.layout == new.layout
+                && old.key_bits.bits() == new.key_bits.bits()
+                && mesh_prepared(swap.mesh, &meshes, &allocator)
+                && swap
+                    .water
+                    .is_none_or(|id| mesh_prepared(id, &meshes, &allocator))
+        })
+        .copied()
+        .collect();
+    for swap in &prepared {
+        state.staged.remove(&swap.previous.entity);
+    }
+    if !results.is_empty() || !prepared.is_empty() {
+        let mut mailbox = readiness.0.lock().unwrap();
+        if !results.is_empty() {
+            mailbox.results.push_back(results);
+        }
+        if !prepared.is_empty() {
+            mailbox.swaps.push_back(prepared);
+        }
     }
 }
 
-fn drawable_pipeline_ready(
-    drawable: &Drawable,
-    views: &SpecializedMaterialPipelineCache,
-    compiled: &[HashSet<AssetId<ChunkMaterial>>],
-    pipelines: &HashMap<CachedRenderPipelineId, bool>,
+fn mesh_prepared(
+    id: AssetId<Mesh>,
+    meshes: &RenderAssets<RenderMesh>,
+    allocator: &bevy::render::mesh::allocator::MeshAllocator,
 ) -> bool {
-    !views.is_empty()
-        && views.values().zip(compiled).all(|(view, fallback)| {
-            view.get(&MainEntity::from(drawable.entity)).map_or_else(
-                || fallback.contains(&drawable.material),
-                |(_, pipeline)| pipelines.get(pipeline) == Some(&true),
-            )
-        })
+    let Some(mesh) = meshes.get(id) else {
+        return false;
+    };
+    if mesh.vertex_count == 0
+        || matches!(
+            mesh.buffer_info,
+            bevy::render::mesh::RenderMeshBufferInfo::Indexed { count: 0, .. }
+        )
+    {
+        return true;
+    }
+    allocator.mesh_vertex_slice(&id).is_some()
+        && (!mesh.indexed() || allocator.mesh_index_slice(&id).is_some())
 }
 
 #[cfg(test)]
@@ -585,9 +955,7 @@ mod tests {
             .init_resource::<NearReadiness>()
             .init_resource::<RequestEpoch>()
             .init_resource::<ColumnLods>()
-            .insert_resource(ChunkMap {
-                chunks: HashMap::new(),
-            })
+            .insert_resource(ChunkMap { chunks: default() })
             .init_resource::<WorldKind>()
             .init_resource::<FarTiles>()
             .init_resource::<FarReadiness>()
@@ -845,34 +1213,40 @@ mod tests {
             material: Handle::<ChunkMaterial>::default().id(),
             revision: 1,
         };
-        let mut views = SpecializedMaterialPipelineCache::default();
-        let fallback = vec![HashSet::from([drawable.material])];
-        let mut pipelines = HashMap::from([(CachedRenderPipelineId::INVALID, false)]);
-        assert!(!drawable_pipeline_ready(&drawable, &views, &[], &pipelines));
-        views.entry(view_id).or_default();
-        assert!(drawable_pipeline_ready(
-            &drawable, &views, &fallback, &pipelines
-        ));
-        views.get_mut(&view_id).unwrap().insert(
-            entity.into(),
-            (Tick::new(1), CachedRenderPipelineId::INVALID),
+        let mut state = RenderState::default();
+        assert!(!state.pipeline_ready(&drawable));
+        state
+            .views
+            .entry(view_id)
+            .or_default()
+            .compiled
+            .insert(drawable.material, 1);
+        assert!(state.pipeline_ready(&drawable));
+        state.views.get_mut(&view_id).unwrap().entries.insert(
+            entity,
+            ViewEntry {
+                tick: 1,
+                pipeline: CachedRenderPipelineId::INVALID,
+                material: drawable.material,
+                compiled: false,
+                seen: 1,
+            },
         );
-        assert!(!drawable_pipeline_ready(
-            &drawable, &views, &fallback, &pipelines
-        ));
-        pipelines.insert(CachedRenderPipelineId::INVALID, true);
-        assert!(drawable_pipeline_ready(
-            &drawable, &views, &fallback, &pipelines
-        ));
+        assert!(!state.pipeline_ready(&drawable));
+        state
+            .views
+            .get_mut(&view_id)
+            .unwrap()
+            .entries
+            .get_mut(&entity)
+            .unwrap()
+            .compiled = true;
+        assert!(state.pipeline_ready(&drawable));
         let other_view = RetainedViewEntity::new(world.spawn_empty().id().into(), None, 0);
-        views.entry(other_view).or_default();
-        assert!(!drawable_pipeline_ready(
-            &drawable,
-            &views,
-            &[HashSet::new(), HashSet::new()],
-            &pipelines
-        ));
+        state.views.entry(other_view).or_default();
+        assert!(!state.pipeline_ready(&drawable));
     }
+
     #[test]
     fn new_far_tile_obeys_existing_ownership_and_returns_when_lod_hides() {
         let mut app = app();
@@ -955,6 +1329,172 @@ mod tests {
                 .unwrap()
                 .revision
                 > old.revision
+        );
+    }
+    #[test]
+    fn streaming_one_column_does_not_reset_existing_ready_members() {
+        let mut app = app();
+        let entity = spawn_lod(&mut app, IVec2::ZERO);
+        app.update();
+        let drawable = confirm(&mut app, entity, true);
+        app.update();
+        let other = spawn_lod(&mut app, IVec2::X);
+        app.update();
+        assert!(owned(&app, IVec2::ZERO));
+        assert_eq!(
+            app.world().resource::<NearState>().members[&entity].drawable,
+            Some(drawable)
+        );
+        app.world_mut()
+            .resource_mut::<ColumnLods>()
+            .columns
+            .remove(&IVec2::X);
+        app.update();
+        assert!(!app
+            .world()
+            .resource::<NearState>()
+            .members
+            .contains_key(&other));
+        assert!(owned(&app, IVec2::ZERO));
+    }
+
+    #[test]
+    fn rendering_one_upload_does_not_revalidate_unchanged_candidates() {
+        let mut world = World::new();
+        let first = world.spawn_empty().id();
+        let second = world.spawn_empty().id();
+        let camera = RetainedViewEntity::new(world.spawn_empty().id().into(), None, 0);
+        let make = |entity| Drawable {
+            entity,
+            mesh: Handle::<Mesh>::default().id(),
+            material: Handle::<ChunkMaterial>::default().id(),
+            revision: 1,
+        };
+        let mut state = RenderState::default();
+        let mut views = SpecializedMaterialPipelineCache::default();
+        state.upsert(make(first));
+        views.entry(camera).or_default().insert(
+            first.into(),
+            (Tick::new(1), CachedRenderPipelineId::INVALID),
+        );
+        state.refresh_views(&views, |_| true, false);
+        state.dirty.clear();
+        state.upsert(make(second));
+        views.get_mut(&camera).unwrap().insert(
+            second.into(),
+            (Tick::new(2), CachedRenderPipelineId::INVALID),
+        );
+        state.refresh_views(&views, |_| true, false);
+        assert_eq!(state.dirty, HashSet::from([second]));
+        state.dirty.clear();
+        assert!(!state.refresh_views(&views, |_| true, false));
+        assert!(state.dirty.is_empty());
+        state.remove(second);
+        state.refresh_views(&views, |_| true, false);
+        assert!(!state.dirty.contains(&first));
+        // An entity outside this view may use the remaining material witness.
+        state.upsert(make(second));
+        views
+            .get_mut(&camera)
+            .unwrap()
+            .remove(&MainEntity::from(second));
+        state.refresh_views(&views, |_| true, false);
+        assert!(state.pipeline_ready(&make(second)));
+        state.dirty.clear();
+        state.remove(first);
+        state.refresh_views(&views, |_| true, false);
+        assert!(state.dirty.contains(&second));
+        assert!(!state.pipeline_ready(&make(second)));
+    }
+
+    #[test]
+    fn dig_waits_for_prepared_replacement_without_exposing_far_terrain() {
+        let mut app = app();
+        let mut target = None;
+        for y in real_chunk_y_range(WorldKind::Normal) {
+            let entity = app.world_mut().spawn(EmptyChunk).id();
+            app.world_mut()
+                .resource_mut::<ChunkMap>()
+                .chunks
+                .insert(IVec3::new(0, y, 0), entity);
+            if y == 0 {
+                target = Some(entity);
+            }
+        }
+        let entity = target.unwrap();
+        let original = mesh(&mut app);
+        app.world_mut()
+            .entity_mut(entity)
+            .remove::<EmptyChunk>()
+            .insert((
+                Mesh3d(original.clone()),
+                MeshMaterial3d::<ChunkMaterial>(default()),
+                Visibility::Inherited,
+            ));
+        app.update();
+        let old = confirm(&mut app, entity, true);
+        app.update();
+        let mask_generation = app.world().resource::<NearCoverage>().generation;
+        let first = mesh(&mut app);
+        app.world_mut().entity_mut(entity).insert(PendingChunkMesh {
+            mesh: first.clone(),
+            water: None,
+        });
+        app.update();
+        assert_eq!(
+            app.world().get::<Mesh3d>(entity).unwrap().id(),
+            original.id()
+        );
+        assert!(owned(&app, IVec2::ZERO));
+        // A rapid second dig supersedes the first upload before its ack arrives.
+        let second = mesh(&mut app);
+        app.world_mut().entity_mut(entity).insert(PendingChunkMesh {
+            mesh: second.clone(),
+            water: None,
+        });
+        app.world()
+            .resource::<NearReadiness>()
+            .0
+            .lock()
+            .unwrap()
+            .swaps
+            .push_back(vec![MeshSwap {
+                previous: old,
+                mesh: first.id(),
+                water: None,
+            }]);
+        app.update();
+        assert_eq!(
+            app.world().get::<Mesh3d>(entity).unwrap().id(),
+            original.id()
+        );
+        app.world()
+            .resource::<NearReadiness>()
+            .0
+            .lock()
+            .unwrap()
+            .swaps
+            .push_back(vec![MeshSwap {
+                previous: old,
+                mesh: second.id(),
+                water: None,
+            }]);
+        app.update();
+        assert_eq!(app.world().get::<Mesh3d>(entity).unwrap().id(), second.id());
+        assert!(app.world().get::<PendingChunkMesh>(entity).is_none());
+        assert!(owned(&app, IVec2::ZERO));
+        app.world()
+            .resource::<NearReadiness>()
+            .0
+            .lock()
+            .unwrap()
+            .results
+            .push_back(vec![(old, false)]);
+        app.update();
+        assert!(owned(&app, IVec2::ZERO));
+        assert_eq!(
+            app.world().resource::<NearCoverage>().generation,
+            mask_generation
         );
     }
 }

@@ -242,3 +242,141 @@ deltas, and limit render invalidation to affected candidates/materials/views.
 Preserve the short-held mailbox and idle fast path. Profile GPU/presentation
 separately to explain why removing idle CPU work did not improve idle pacing.
 No code was changed during this measurement review.
+
+## Streaming refinement and staged digging updates
+
+Implemented after the test3 review:
+
+- `ChunkMap` and `ColumnLods` now use a membership map with a mutation journal.
+  Coverage consumes insert/remove/replace records; full membership scanning is
+  reserved for initialization and world-kind changes. Read-only dereferencing
+  prevents ordinary map writes from bypassing the journal.
+- Reverse mesh/material indexes invalidate only their users. Render asset
+  changes are captured before Bevy consumes them during GPU preparation.
+- Per-view pipeline entries and compiled-material witness counts are maintained
+  incrementally. A new upload dirties its own candidate; losing a material's
+  last compiled witness or changing a view can invalidate the affected group.
+  Pending candidates retry, and unique pipeline states are still watched for
+  recompilation. A lightweight view-cache scan remains.
+- Tracy messages `PROFILE near_work` now report processed totals, mean/max per
+  frame, and population for `membership_records`, `ownership_columns`, and
+  `render_entities`. A validation span can still run on every streaming frame:
+  compare the entity counts, not just the number of span calls.
+
+Digging previously replaced the live mesh immediately. Coverage then stopped
+recognizing that mesh until render confirmation, allowing the unedited far
+terrain to reappear temporarily. This is a code path that can cause the reported
+flash; the particular visual symptom still needs an in-game check.
+
+Remeshing now stages the replacement while retaining the old live mesh and water
+children. The renderer checks mesh metadata, vertex/index buffer availability,
+and compatibility with the current pipeline layout/key. Once approved, the main
+world switches handles while retaining coverage; stale acknowledgements from
+rapid repeated digs are rejected. Terrain edits and collider updates retain their
+existing behavior; the visual change waits for preparation. The last-voxel case
+is supported through an empty replacement mesh.
+
+Validation: 88 library tests pass with Tracy enabled. Both normal and Tracy
+compilation pass, with only the existing unused `ChunkMaterials.lod` warning.
+Tests cover delta bookkeeping, targeted render invalidation, stale swap replies,
+coverage continuity, and an empty replacement after removing the last voxel.
+Live rendering, the reported flash, and measured performance remain to validate.
+
+For the next capture, use a unique CSV on every launch, including retries:
+
+```sh
+BEVY_PROFILE_CSV="/tmp/bevy-profile-$(date +%Y%m%d-%H%M%S).csv" cargo run --release --features tracy
+```
+
+Repeat the F8 warmup/idle/walk/dig sequence and save `test4.tracy`. Check digging
+near chunk boundaries and water, as well as rapid repeated digging. Compare
+walking ownership/readiness time and the new processed-entity counters against
+test3 before selecting additional optimizations.
+
+## Fourth capture — test4.tracy
+
+Reviewed `/Users/laruina/Desktop/test4.tracy` and its confirmed CSV,
+`/tmp/bevy-profile-20261030-025437.csv`. The trace logs successful creation of that
+CSV. The user pressed F8 once for each of idle, walk, and dig; these are valid
+segments. TEST/1337, Metal, 2560×1440 physical pixels, scale 2, AutoNoVsync, and
+shadows/LOD/sky enabled throughout. GPU timing events are still absent.
+
+Segment boundaries in Tracy time: idle 99.049–152.445 s (53.40 s), walking
+152.445–213.820 s (61.38 s), digging 213.820–326.340 s (112.52 s), then Paused.
+Only InGame frames are included. Idle queues are empty in every workload sample.
+Idle has 22,403 real and 9,448 LOD entities, versus 22,502 real in test3; camera
+views/routes and activity durations differ. Treat end-to-end comparisons as
+observations, not a strictly controlled benchmark.
+
+### CPU results
+
+| Mean CPU span | test3 | test4 |
+| --- | ---: | ---: |
+| Walking ownership construction | 8.049 ms | 0.212 ms |
+| Walking render readiness work | 6.937 ms | 1.542 ms |
+| Walking revalidation, per invocation | 5.788 ms | 0.026 ms |
+| Idle ownership construction | 0.065 ms | 0.068 ms |
+| Idle render readiness work | 0.270 ms | 1.001 ms |
+
+The streaming changes reduced ownership work by about 97% and render readiness
+work by about 78% in these captures. Walking coverage including mask/visibility
+now averages 0.363 ms, with p95 0.484 ms. No full membership-sync spans occur in
+idle, walking, or digging. Lock waits remain negligible.
+
+Work-counter windows wholly contained in each segment show:
+
+| Work per frame, weighted mean | Idle | Walk | Dig |
+| --- | ---: | ---: | ---: |
+| Membership records | 0 | 34.23 | 1.19 |
+| Ownership columns recomputed | 0 | 50.26 | 2.33 |
+| Render entities validated | 0 | 29.63 | 1.09 |
+
+Walking tracks roughly 26,655–32,483 render candidates, but validates about 30
+per frame on average (maximum 1,505 in the retained counter windows). Counter
+windows crossing a segment boundary were excluded. Revalidation still runs in
+most walking frames; its small workload, rather than call count, demonstrates
+that targeted invalidation is working.
+
+There is a remaining CPU tradeoff: the more detailed per-view cache monitoring
+costs about 1.00 ms during idle, up from 0.27 ms in test3, despite zero full entity
+validations. This is worth refining later; it is not evidence that steady-state
+work has become free. Dig readiness work averages 1.787 ms with a larger tracked
+population and different view.
+
+### Frame pacing
+
+The table uses consecutive Tracy render-finished message intervals for both
+captures, since test3 lacks a matching CSV. These are frame completion intervals,
+not GPU durations.
+
+| Segment | test3 mean | test4 mean | test3 p95 | test4 p95 | test3 p99 | test4 p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle | 17.43 ms | 15.12 ms | 33.74 ms | 25.43 ms | 36.99 ms | 26.46 ms |
+| Walk | 17.28 ms | 14.36 ms | 35.79 ms | 35.06 ms | 41.65 ms | 42.71 ms |
+| Dig | 14.57 ms | 11.89 ms | 29.13 ms | 20.88 ms | 33.18 ms | 24.81 ms |
+
+The matching raw app-frame CSV gives very similar distributions: idle
+15.117/25.423/26.461 ms, walking 14.365/35.062/42.716 ms, digging
+11.888/20.868/24.809 ms (mean/p95/p99). Better averages do not imply that walking
+stutter is solved. Walking's maximum app-frame interval is 78.356 ms.
+
+Digging initially overlaps streaming: the first sample reports 6,502 queued
+loads; the sampled queues settle by 218.853 s, about five seconds after the dig
+marker. Another short streaming burst occurs around 253–254 s, settling again
+by 255.004 s. There are 34 crater-operation messages, with a long quiet period
+between roughly 270 and 321 s. Thus the full dig segment mixes active digging,
+streaming, and standing still; it must not be labeled continuous digging cost.
+
+### Next measurement priority and visual result
+
+Walking `prepare_windows` averages 7.374 ms with p95 27.146 ms and maximum
+71.238 ms, while the Update schedule averages 1.789 ms with p95 2.008 ms. Idle
+`prepare_windows` averages 8.785 ms. Window/surface acquisition and synchronization
+are therefore the next investigation target. These timings alone cannot separate
+GPU execution from presentation/backpressure or other system scheduling. Obtain
+GPU/presentation measurements before choosing tree, terrain, shadow, or sky
+shader changes.
+
+The user confirmed that the digging flash is gone. Keep the staged mesh swap
+and the streaming delta changes. Further optimization should target measured
+remaining costs; no implementation changes were made during this capture review.

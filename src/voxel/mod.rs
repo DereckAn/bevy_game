@@ -19,6 +19,7 @@ pub mod frustum_culling;
 pub mod greedy_meshing;
 pub mod lod_chunks;
 pub mod lod_system;
+pub mod membership;
 // Espejo en Rust de la tabla `SPREADS` del shader de paleta (los valores por
 // material). Documentación/spec testeada; el render usa el WGSL, no esto — de ahí
 // el allow.

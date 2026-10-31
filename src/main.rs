@@ -73,7 +73,7 @@ fn main() {
         .insert_resource(WorldSeed::random()) // Semilla aleatoria: mapa distinto cada arranque
         .insert_resource(WorldKind::default()) // Mundo por defecto: Normal (lo fija el menú)
         .insert_resource(ChunkMap {
-            chunks: HashMap::new(),
+            chunks: default(),
         })
         .insert_resource(ChunkLoadQueue::default())
         .insert_resource(ColumnLods::default())

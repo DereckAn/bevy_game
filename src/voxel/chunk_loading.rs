@@ -17,7 +17,7 @@ use bevy::{
     prelude::*, tasks::{AsyncComputeTaskPool, Task},
 };
 use futures_lite::future;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 
 /// Radio de carga de chunks (en chunks, no metros)
 /// Aumentado para incluir chunks LOD distantes
@@ -219,7 +219,7 @@ pub struct ChunkLoadQueue {
 /// → transiciones sin huecos en ninguna dirección.
 #[derive(Resource, Default)]
 pub struct ColumnLods {
-    pub columns: HashMap<IVec2, Entity>,
+    pub columns: super::membership::MembershipMap<IVec2>,
 }
 
 /// Marcador para posiciones de chunk que son enteramente aire (por encima del
@@ -1016,7 +1016,7 @@ mod tests {
     /// guardado: uno junto al cuerpo y otro lejos. Devuelve (cerca, lejos).
     fn world_with_body_and_chunks() -> (World, Entity, Entity) {
         let mut world = World::new();
-        let mut chunk_map = ChunkMap { chunks: HashMap::new() };
+        let mut chunk_map = ChunkMap { chunks: default() };
         let mut spawn_chunk = |world: &mut World, pos: IVec3| {
             let entity = world
                 .spawn((BaseChunk::new(pos, 0, WorldKind::Normal), ChunkCollider(Collider::ball(1.0))))

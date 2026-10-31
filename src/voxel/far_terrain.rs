@@ -110,6 +110,13 @@ impl Plugin for FarTerrainPlugin {
             render_app
                 .insert_resource(readiness)
                 .insert_resource(near_readiness)
+                .init_resource::<MeshChanges>()
+                .add_systems(
+                    Render,
+                    collect_near_mesh_changes
+                        .in_set(RenderSystems::PrepareAssets)
+                        .before(bevy::render::render_asset::prepare_assets::<RenderMesh>),
+                )
                 .add_systems(
                     Render,
                     (
@@ -209,6 +216,7 @@ impl FromWorld for NearCoverage {
 mod near_coverage;
 use near_coverage::{
     mark_ready_near_entities, update_near_coverage, NearReadiness, NearState, RequestEpoch,
+    collect_near_mesh_changes, MeshChanges,
 };
 
 /// F6: teñir las teselas por nivel (depuración).
