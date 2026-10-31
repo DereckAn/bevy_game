@@ -118,6 +118,12 @@ fn hash_cell(cell_x: i32, cell_z: i32, seed: i32) -> u32 {
 /// o `None`. Función PURA de `(cell, seed)`: cualquier chunk que pregunte por la
 /// misma celda obtiene el mismo resultado → árboles consistentes en los bordes.
 pub fn tree_in_cell(cell_x: i32, cell_z: i32, seed: i32, kind: WorldKind) -> Option<TreeInstance> {
+    if kind == WorldKind::Benchmark {
+        let tree = tree_in_cell(cell_x, cell_z, seed, WorldKind::Test)?;
+        // Account for the complete canopy, not just trunk positions.
+        let edge = (tree.world_x.abs() - tree.canopy_reach()) as f32 * VOXEL_SIZE;
+        return (edge > 4.0).then_some(tree);
+    }
     // Mapa de pruebas: cada celda toma las especies de uno de los 4 mundos, y si
     // no sale árbol prueba otra vez con otra sal → todas mezcladas y más densas.
     if kind == WorldKind::Test {
@@ -369,6 +375,7 @@ pub fn place_trees(chunk: &mut BaseChunk, biome: &mut BiomeGenerator, seed: i32)
             // En el mapa de pruebas no hay costa: crecen en cualquier suelo.
             if tree.kind == TreeKind::Mangrove
                 && kind != WorldKind::Test
+                && kind != WorldKind::Benchmark
                 && (surface_m < SEA_LEVEL_M - 0.5 || surface_m > SEA_LEVEL_M + 1.2)
             {
                 continue;
@@ -560,5 +567,23 @@ mod tests {
                 .count()
         };
         assert!(count(WorldKind::Test) > count(WorldKind::Normal));
+    }
+}
+
+#[cfg(test)]
+mod benchmark_lane_tests {
+    use super::*;
+    #[test]
+    fn trees_and_canopies_stay_outside_lane() {
+        let mut count = 0;
+        for z in -200..20 {
+            for x in -35..35 {
+                if let Some(tree) = tree_in_cell(x, z, 1337, WorldKind::Benchmark) {
+                    assert!((tree.world_x.abs() - tree.canopy_reach()) as f32 * VOXEL_SIZE > 4.0);
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 100);
     }
 }

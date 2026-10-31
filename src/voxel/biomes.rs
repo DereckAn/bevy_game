@@ -155,7 +155,7 @@ impl BiomeGenerator {
                 DESERT_MAX_AMPLITUDE,
                 DESERT_MOUNTAIN_DETAIL,
             ),
-            WorldKind::Ice | WorldKind::Test => (
+            WorldKind::Ice | WorldKind::Test | WorldKind::Benchmark => (
                 ICE_VALLEY_BASE,
                 ICE_MOUNTAIN_BASE,
                 ICE_MIN_AMPLITUDE,
@@ -197,6 +197,16 @@ impl BiomeGenerator {
             height = lerp(height, height.min(river_bed), carve);
         }
 
+        if self.kind == WorldKind::Benchmark {
+            // Six metre lane; gentle shoulder blends into the original relief.
+            let x = world_x.abs();
+            let blend = smoothstep(3.0, 12.0, x);
+            height = lerp(4.0, height, blend);
+            // Water channel on the right, separated from the walking lane.
+            if (14.0..24.0).contains(&world_x) {
+                height = SEA_LEVEL_M - 2.0;
+            }
+        }
         height
     }
 
@@ -215,6 +225,21 @@ impl TerrainGenerator {
     pub fn new(seed: i32, kind: WorldKind) -> Self {
         Self {
             biome_gen: BiomeGenerator::new(seed, kind),
+        }
+    }
+}
+
+#[cfg(test)]
+mod benchmark_tests {
+    use super::*;
+    #[test]
+    fn benchmark_lane_is_flat_dry_and_continuous() {
+        let mut terrain = BiomeGenerator::new(1337, WorldKind::Benchmark);
+        for z in -220..=20 {
+            for x in [-3.0, -1.0, 0.0, 1.0, 3.0] {
+                assert_eq!(terrain.generate_height(x, z as f32), 4.0);
+            }
+            assert!(terrain.generate_height(18.0, z as f32) < SEA_LEVEL_M);
         }
     }
 }

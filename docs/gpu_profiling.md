@@ -98,6 +98,10 @@ not the game world, and its durations are not useful as a performance baseline.
 
 ## Independent opaque-fragment comparisons
 
+For automatic map selection, a clear walking lane, scripted movement, and
+per-phase CSV summaries, use the [automatic benchmark](benchmark.md). The manual
+procedure below remains useful for a specific TEST-world view.
+
 Available only with `--features tracy`, configured once at startup:
 
 | Variable (0 or 1) | Fragment work bypassed when 1 |

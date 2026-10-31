@@ -74,4 +74,6 @@ pub enum WorldKind {
     /// del helado, suelo del normal y TODAS las especies de árbol mezcladas,
     /// más densas. Pensado para cargar el juego al máximo de forma repetible.
     Test,
+    /// Flat, vegetation-free central lane with scenery alongside it.
+    Benchmark,
 }

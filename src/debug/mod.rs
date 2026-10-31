@@ -5,6 +5,8 @@
 #[cfg(feature = "tracy")]
 mod profiling;
 #[cfg(feature = "tracy")]
+mod benchmark;
+#[cfg(feature = "tracy")]
 pub mod gpu_profiling;
 
 use bevy::prelude::*;
@@ -37,6 +39,7 @@ impl Plugin for DebugPlugin {
         {
             app.insert_resource(bevy::winit::WinitSettings::continuous());
             profiling::install(app);
+            benchmark::install(app);
             app.add_plugins(gpu_profiling::GpuCapabilitiesPlugin);
         }
     }

@@ -1,0 +1,213 @@
+//! Scripted rendering benchmark. This is a camera/streaming test, not a physics test.
+use crate::{
+    core::{GameState, WorldKind, WorldSeed},
+    player::Player,
+    voxel::{ChunkGenerationTask, ChunkLoadQueue, ChunkMeshTask},
+};
+use bevy::{app::AppExit, prelude::*};
+use bevy_rapier3d::prelude::{RigidBody, Velocity};
+use std::{
+    fs::OpenOptions,
+    io::{BufWriter, Write},
+};
+
+#[derive(Resource)]
+struct Benchmark {
+    writer: BufWriter<std::fs::File>,
+    started: Option<f64>,
+    quiet_since: Option<f64>,
+    last_phase: &'static str,
+    finished: bool,
+}
+
+pub(super) fn install(app: &mut App) {
+    if !crate::core::benchmark_active() {
+        return;
+    }
+    let path = std::env::var_os("BEVY_BENCHMARK_CSV").expect("BEVY_BENCHMARK_CSV is required");
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("benchmark CSV must be a new writable file");
+    let mut writer = BufWriter::new(file);
+    writeln!(writer, "elapsed_s,frame_ms,phase,x,y,z").expect("benchmark CSV header");
+    app.insert_resource(Benchmark {
+        writer,
+        started: None,
+        quiet_since: None,
+        last_phase: "",
+        finished: false,
+    })
+    .add_systems(Startup, start)
+    .add_systems(PreUpdate, drive.after(bevy::input::InputSystems))
+    .add_systems(Last, record);
+    info!(
+        "BENCHMARK version=1 seed=1337 warmup=10s-settled timeout=300s route=idle20-walk40-turn10-return40 csv={:?}",
+        path
+    );
+}
+
+fn start(
+    mut kind: ResMut<WorldKind>,
+    mut seed: ResMut<WorldSeed>,
+    mut state: ResMut<NextState<GameState>>,
+) {
+    *kind = WorldKind::Benchmark;
+    *seed = WorldSeed::TEST;
+    state.set(GameState::InGame);
+}
+
+// Position is an absolute function of elapsed time: frame rate cannot alter the route.
+fn route(t: f64) -> (&'static str, f32, f32) {
+    if t < 20.0 {
+        ("idle", 0.0, 0.0)
+    } else if t < 60.0 {
+        ("walk", -5.0 * (t - 20.0) as f32, 0.0)
+    } else if t < 70.0 {
+        (
+            "turn",
+            -200.0,
+            std::f32::consts::PI * ((t - 60.0) / 10.0) as f32,
+        )
+    } else if t < 110.0 {
+        (
+            "return",
+            -200.0 + 5.0 * (t - 70.0) as f32,
+            std::f32::consts::PI,
+        )
+    } else {
+        ("complete", 0.0, std::f32::consts::PI)
+    }
+}
+
+fn drive(world: &mut World) {
+    if world.resource::<Benchmark>().finished {
+        return;
+    }
+    // Ignore user input during automation; closing the window still aborts normally.
+    world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+    world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+    let now = world.resource::<Time<Real>>().elapsed_secs_f64();
+    if let Some(mut sky) = world.get_resource_mut::<crate::sky::TimeOfDay>() {
+        sky.fraction = 0.32;
+        sky.running = false;
+    }
+    if world.resource::<State<GameState>>().get() != &GameState::InGame {
+        return;
+    }
+    let Some(entity) = world
+        .query_filtered::<Entity, With<Player>>()
+        .iter(world)
+        .next()
+    else {
+        return;
+    };
+    let started = world.resource::<Benchmark>().started;
+    if started.is_none() {
+        let queue = world.resource::<ChunkLoadQueue>();
+        let queued = !queue.to_load.is_empty() || !queue.to_unload.is_empty();
+        let busy = queued
+            || world
+                .query_filtered::<Entity, With<ChunkGenerationTask>>()
+                .iter(world)
+                .next()
+                .is_some()
+            || world
+                .query_filtered::<Entity, With<ChunkMeshTask>>()
+                .iter(world)
+                .next()
+                .is_some()
+            || !crate::voxel::far_terrain::benchmark_far_ready(world);
+        let mut benchmark = world.resource_mut::<Benchmark>();
+        if busy {
+            benchmark.quiet_since = None;
+        } else {
+            let quiet = *benchmark.quiet_since.get_or_insert(now);
+            if now - quiet >= 10.0 {
+                benchmark.started = Some(now);
+            }
+        }
+    }
+    let elapsed = world
+        .resource::<Benchmark>()
+        .started
+        .map(|start| now - start);
+    let (_, z, yaw) = elapsed.map(route).unwrap_or(("warmup", 0.0, 0.0));
+    // Fixed body avoids gravity and collision integration perturbing the camera path.
+    world
+        .entity_mut(entity)
+        .insert((RigidBody::Fixed, Velocity::zero()));
+    let mut transform = world.get_mut::<Transform>(entity).unwrap();
+    transform.translation = Vec3::new(0.0, 5.2, z);
+    transform.rotation = Quat::from_rotation_y(yaw);
+    for mut camera in world
+        .query_filtered::<&mut Transform, (With<Camera3d>, Without<Player>)>()
+        .iter_mut(world)
+    {
+        camera.rotation = Quat::from_rotation_x(-0.08);
+    }
+}
+
+fn record(world: &mut World) {
+    if world.resource::<Benchmark>().finished {
+        return;
+    }
+    let time = world.resource::<Time<Real>>();
+    let now = time.elapsed_secs_f64();
+    let ms = time.delta_secs_f64() * 1000.0;
+    let start = world.resource::<Benchmark>().started;
+    let elapsed = start.map_or(0.0, |s| now - s);
+    let phase = start.map_or("warmup", |_| route(elapsed).0);
+    let timeout = now > 300.0;
+    let pos = world
+        .query_filtered::<&Transform, With<Player>>()
+        .iter(world)
+        .next()
+        .map(|t| t.translation)
+        .unwrap_or_default();
+    let mut benchmark = world.resource_mut::<Benchmark>();
+    if phase != benchmark.last_phase {
+        info!(
+            "BENCHMARK phase={} elapsed_s={:.3} position={:?}",
+            phase, elapsed, pos
+        );
+        benchmark.last_phase = phase;
+    } else if ms > 0.0 {
+        writeln!(
+            benchmark.writer,
+            "{elapsed:.6},{ms:.6},{phase},{:.4},{:.4},{:.4}",
+            pos.x, pos.y, pos.z
+        )
+        .expect("benchmark CSV write");
+    }
+    if timeout || phase == "complete" {
+        benchmark.writer.flush().expect("benchmark CSV flush");
+        benchmark.finished = true;
+        if timeout {
+            error!("BENCHMARK failed: loading/route timeout");
+        } else {
+            info!("BENCHMARK complete");
+        }
+        world.write_message(if timeout {
+            AppExit::error()
+        } else {
+            AppExit::Success
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn route_is_continuous_and_returns_to_origin() {
+        assert_eq!(route(20.0), ("walk", 0.0, 0.0));
+        assert_eq!(route(60.0), ("turn", -200.0, 0.0));
+        assert_eq!(route(70.0), ("return", -200.0, std::f32::consts::PI));
+        assert_eq!(route(110.0).1, 0.0);
+        for t in [20.0, 60.0, 70.0, 110.0] {
+            assert!((route(t - 0.0001).1 - route(t).1).abs() < 0.001);
+        }
+    }
+}

@@ -865,3 +865,11 @@ mod tests {
         assert_eq!(hit.map(|h| h.normal), Some(IVec3::NEG_X));
     }
 }
+
+#[cfg(feature = "tracy")]
+pub(crate) fn benchmark_far_ready(world: &World) -> bool {
+    world.get_resource::<FarTiles>().is_some_and(|far| {
+        !far.desired.is_empty() && far.queue.is_empty() && far.pending.is_empty()
+            && far.desired.iter().all(|key| far.tiles.get(key).is_some_and(|tile| tile.is_live))
+    })
+}

@@ -81,6 +81,7 @@ pub fn setup_main_menu(mut commands: Commands) {
                     create_menu_button(parent, "ICE", MenuAction::Play(WorldKind::Ice));
                     create_menu_button(parent, "MANGROVE", MenuAction::Play(WorldKind::Mangrove));
                     create_menu_button(parent, "TEST", MenuAction::Play(WorldKind::Test));
+                    create_menu_button(parent, "BENCHMARK", MenuAction::Play(WorldKind::Benchmark));
                     create_menu_button(parent, "SETTINGS", MenuAction::Settings);
                 });
         });
@@ -154,7 +155,7 @@ pub fn menu_button_system(
                     MenuAction::Play(kind) => {
                         info!("Iniciando juego ... ");
                         *world_kind = *kind;
-                        if *kind == WorldKind::Test {
+                        if matches!(*kind, WorldKind::Test | WorldKind::Benchmark) {
                             *world_seed = WorldSeed::TEST;
                         }
                         next_state.set(GameState::InGame);
