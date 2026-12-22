@@ -6,7 +6,7 @@
 //! hasta su altura. Todo en unidades de celda: x/z en [0, 64), y en las mismas
 //! unidades (el shader convierte de mundo a tesela antes de trazar).
 
-use bevy::math::{IVec2, IVec3, UVec2, Vec3};
+use bevy::math::{IVec2, IVec3, UVec2, Vec2, Vec3};
 
 pub const TILE_CELLS: usize = 64;
 /// Niveles de la cadena de máximos: 64², 32², …, 1².
@@ -98,6 +98,47 @@ pub fn trace_with_air(
     dir: Vec3,
     is_air: impl Fn(UVec2) -> bool,
 ) -> Option<Hit> {
+    trace_with_air_nodes(tile, origin, dir, |node, level| {
+        level == 0 && is_air(node.as_uvec2())
+    })
+}
+
+/// Reference of the shader's conservative whole-node near-coverage predicate.
+/// `owner` must verify the exact chunk identity in the toroidal mask.
+pub fn near_owned_node(
+    tile_origin: Vec2,
+    cell_m: f32,
+    node: IVec2,
+    level: usize,
+    owner: impl Fn(IVec2) -> bool,
+) -> bool {
+    const CHUNK_M: f32 = 3.2;
+    let size = 1i32 << level;
+    if size as f32 * cell_m > CHUNK_M {
+        return false;
+    }
+    let first = node * size;
+    let chunk = ((tile_origin + (first.as_vec2() + Vec2::splat(0.5)) * cell_m) / CHUNK_M)
+        .floor()
+        .as_ivec2();
+    if size > 1 {
+        let last = first + IVec2::splat(size - 1);
+        let last_chunk = ((tile_origin + (last.as_vec2() + Vec2::splat(0.5)) * cell_m) / CHUNK_M)
+            .floor()
+            .as_ivec2();
+        if chunk != last_chunk {
+            return false;
+        }
+    }
+    owner(chunk)
+}
+
+fn trace_with_air_nodes(
+    tile: &TileHeights,
+    origin: Vec3,
+    dir: Vec3,
+    is_air_node: impl Fn(IVec2, usize) -> bool,
+) -> Option<Hit> {
     let (mut t, t_far, mut axis) = box_span(tile, origin, dir)?;
     let last = TILE_CELLS as i32 - 1;
     let entry = origin + dir * t;
@@ -111,9 +152,8 @@ pub fn trace_with_air(
         let size = 1i32 << level;
         let node = cell >> level as i32;
         let (t_exit, exit_axis) = node_exit(origin, dir, node, size, t_far);
-        let is_air_column = level == 0 && is_air(node.as_uvec2());
-        let h = if is_air_column { f32::NEG_INFINITY } else { tile.height(level, node) };
-        if lowest_y(origin, dir, t, t_exit) > h {
+        let h = tile.height(level, node);
+        if lowest_y(origin, dir, t, t_exit) > h || is_air_node(node, level) {
             if exit_axis == 1 {
                 return None;
             }
@@ -328,6 +368,132 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn near_owned_nodes_never_hide_unowned_leaves() {
+        // Include misaligned/negative origins and cell sizes beyond near coverage.
+        for origin in [Vec2::ZERO, Vec2::new(-25.6, -51.2), Vec2::new(-3.21, 1.57)] {
+            for cell_m in [0.4, 0.8, 1.6, 3.2, 6.4] {
+                for level in 0..MIP_COUNT {
+                    let n = TILE_CELLS >> level;
+                    let size = 1 << level;
+                    for z in 0..n {
+                        for x in 0..n {
+                            let node = IVec2::new(x as i32, z as i32);
+                            let owner = |c: IVec2| (c.x + c.y).rem_euclid(3) != 0;
+                            if near_owned_node(origin, cell_m, node, level, owner) {
+                                for dz in 0..size {
+                                    for dx in 0..size {
+                                        let leaf =
+                                            node * size as i32 + IVec2::new(dx as i32, dz as i32);
+                                        assert!(near_owned_node(origin, cell_m, leaf, 0, owner));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A node crossing a chunk boundary cannot be removed merely because
+        // its first cell is owned (even when all queried chunks would be owned).
+        assert!(!near_owned_node(
+            Vec2::new(2.0, 0.0),
+            0.4,
+            IVec2::ZERO,
+            3,
+            |_| true
+        ));
+        assert!(!near_owned_node(Vec2::ZERO, 0.4, IVec2::ZERO, 3, |_| false));
+    }
+
+    #[test]
+    fn near_node_skipping_matches_independent_column_oracle() {
+        let tile = test_tile();
+        for (offset, cell_m) in [
+            (Vec2::ZERO, 0.4),
+            (Vec2::new(-25.6, -51.2), 0.8),
+            (Vec2::new(-3.21, 1.57), 1.6),
+            (Vec2::ZERO, 3.2),
+        ] {
+            let owner = |c: IVec2| (c.x + 2 * c.y).rem_euclid(4) != 0;
+            let leaf = |c: UVec2| near_owned_node(offset, cell_m, c.as_ivec2(), 0, owner);
+            let mut rays = sweep_rays();
+            for edge in [0.0, 8.0, 32.0, 64.0] {
+                rays.extend([
+                    (Vec3::new(edge, 100.0, 8.0), Vec3::NEG_Y),
+                    (Vec3::new(-1.0, 20.0, edge), Vec3::X),
+                    (Vec3::new(65.0, 20.0, edge), Vec3::NEG_X),
+                ]);
+            }
+            // Exact diagonal corner touches are ambiguous for the closed-box
+            // oracle. Preserve the existing traversal's convention explicitly.
+            for o in [Vec3::new(-1.0, 20.0, -1.0), Vec3::new(65.0, 20.0, 65.0)] {
+                let d = (Vec3::new(32.0, 20.0, 32.0) - o).normalize();
+                assert_eq!(
+                    trace_with_air_nodes(&tile, o, d, |node, level| near_owned_node(
+                        offset, cell_m, node, level, owner
+                    )),
+                    trace_with_air(&tile, o, d, leaf),
+                );
+            }
+            for (o, d) in rays {
+                let actual = trace_with_air_nodes(&tile, o, d, |node, level| {
+                    near_owned_node(offset, cell_m, node, level, owner)
+                });
+                let expected = first_hit_by_column_boxes(&tile, o, d, &leaf);
+                match (actual, expected) {
+                    (None, None) => {}
+                    (Some(hit), Some(t)) => {
+                        assert!((hit.t - t).abs() <= 1e-3 + 1e-5 * t, "{o:?} {d:?}")
+                    }
+                    _ => panic!(
+                        "near skip differs: {offset:?} {cell_m} {o:?} {d:?} {actual:?} {expected:?} old={:?}",
+                        trace_with_air(&tile, o, d, leaf)
+                    ),
+                }
+                // Also retain the old traversal's hit cell and surface normal.
+                if let (Some(a), Some(b)) = (actual, trace_with_air(&tile, o, d, leaf)) {
+                    assert_eq!((a.cell, a.normal), (b.cell, b.normal));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn near_node_skipping_reduces_covered_traversal_work() {
+        use std::cell::Cell;
+        let mut tile = TileHeights::new(vec![20.0; TILE_CELLS * TILE_CELLS]);
+        tile.lower_bottom_to(0.0);
+        for (o, d, cutoff) in [
+            (Vec3::new(-1.0, 5.0, 10.5), Vec3::X, 7),
+            (Vec3::new(65.0, 5.0, 10.5), Vec3::NEG_X, 8),
+        ] {
+            let fine = Cell::new(0);
+            let coarse = Cell::new(0);
+            let owner = |c: IVec2| c.x < cutoff;
+            let old = trace_with_air_nodes(&tile, o, d, |node, level| {
+                fine.set(fine.get() + 1);
+                level == 0 && near_owned_node(Vec2::ZERO, 0.4, node, 0, owner)
+            });
+            let new = trace_with_air_nodes(&tile, o, d, |node, level| {
+                coarse.set(coarse.get() + 1);
+                near_owned_node(Vec2::ZERO, 0.4, node, level, owner)
+            });
+            assert_eq!(old, new);
+            assert!(
+                coarse.get() * 2 < fine.get(),
+                "old={} new={}",
+                fine.get(),
+                coarse.get()
+            );
+            println!(
+                "covered horizontal ray: old={} new={}",
+                fine.get(),
+                coarse.get()
+            );
+        }
     }
 
     #[test]

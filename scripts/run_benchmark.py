@@ -32,6 +32,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', action='store_true', help='run baseline, far, trees, voxels, then baseline again')
     parser.add_argument('--output', type=Path, help='new output directory')
+    parser.add_argument('--asset-root', type=Path, help='directory containing an alternate assets folder')
     parser.add_argument('--skip-build', action='store_true', help='use an already built release binary')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -46,7 +47,7 @@ def main():
     for label, flags in runs:
         env = os.environ.copy()
         env.pop('BEVY_PROFILE_CSV', None)
-        env['BEVY_ASSET_ROOT'] = str(root)
+        env['BEVY_ASSET_ROOT'] = str(args.asset_root.resolve() if args.asset_root else root)
         env.update(BEVY_BENCHMARK='1', BEVY_BENCHMARK_CSV=str(output / f'{label}.csv'))
         for name, value in zip(('FAR', 'TREES', 'VOXELS'), flags):
             env[f'BEVY_PROFILE_SKIP_{name}'] = str(value)

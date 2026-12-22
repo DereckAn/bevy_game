@@ -126,3 +126,69 @@ implementation must prove the whole skipped node is covered and preserve
 ray/coverage boundary behavior; do not simply lower MAX_STEPS. No rendering
 optimization was implemented by this measurement task. Before accepting changes,
 repeat paired baselines with consistent foreground focus and compare visuals.
+
+
+## Near-coverage hierarchy skip implementation — 2026-10-30
+
+`assets/shaders/far_terrain.wgsl` now skips a node if its first and last leaf
+centres map to the same owned near chunk. Monotonic cell coordinates imply all
+intermediate leaf centres share that owner. Nodes wider than one chunk or crossing
+chunk boundaries descend as before. The toroidal owner identity check is retained.
+At 0.4 m cell size a 3.2 m chunk can skip an 8×8 node; progressively coarser terrain
+supports smaller nodes. Rays already above the maximum height avoid the coverage
+lookup. MAX_STEPS, coverage data, lighting and hit-depth calculation are unchanged.
+
+The Rust reference includes the matching ownership predicate and tests against an
+independent column-box oracle for over 15,000 non-ambiguous rays, plus negative,
+misaligned, chunk-edge and exact-corner compatibility cases. Closed column boxes
+count some zero-width diagonal corner touches that the old traversal does not;
+those corner cases explicitly compare with the old traversal instead of changing
+its convention. The 94-test suite passed, and the expanded boundary test passed.
+Two representative covered horizontal rays reduced node checks 119→21 and 133→18
+while retaining the same result. These counts are not an FPS speedup estimate.
+
+Runtime validation: `/tmp/bevy-near-node-skip-validation-01/summary.json`.
+The existing release executable loaded the new WGSL from runtime assets, completed
+all four phases, and exited successfully with no shader errors or panics. The
+changed Rust is the CPU reference/tests, verified separately by cargo tests/check.
+Walking mean was 21.12 ms and p95 33.76 ms; idle 20.85 ms, turn 21.35 ms, return
+22.77 ms. These are within the broad range of the previous baselines (walking
+20.29–23.25 ms), so **a frame-time improvement is not established**. No screenshot
+equivalence comparison was performed. A controlled paired before/after run is the
+next validation step, not another unrelated optimization.
+
+
+## Old/new/new/old comparison — 2026-10-30
+
+Artifacts: `/tmp/bevy-raymarch-abba-01/comparison.json`. Two immutable asset
+snapshots used one executable; shader and binary SHA-256 hashes are recorded.
+The workspace shader was unchanged by this experiment. All four runs completed
+without logged errors. This comparison disabled no fragment categories.
+
+| Run | Walk mean ms | Walk p95 ms | Return mean ms | Focus during measurement |
+| --- | ---: | ---: | ---: | --- |
+| Old 1 | 23.09 | 36.87 | 23.15 | Focused throughout sampled windows |
+| New 1 | 21.71 | 34.13 | 24.24 | Mixed: mostly unfocused after idle |
+| New 2 | 23.17 | 35.51 | 24.89 | Focused idle, unfocused movement |
+| Old 2 | 22.94 | 36.98 | 23.19 | Focused throughout sampled windows |
+
+The old walking means differ by about 0.6%. The new runs do not demonstrate a
+reliable average-time improvement, and the focus mismatch invalidates a controlled
+moving-phase conclusion. Do not claim the p95 differences as an optimization gain.
+The sampled focused idle of New 2 averages 23.10 ms versus old 23.36/23.68 ms;
+that small difference from one compatible new phase is insufficient to establish
+a repeatable gain. No further shader optimization or automatic rollback followed.
+
+The reusable `scripts/compare_raymarch.py` builds a current release binary and
+runs isolated snapshots in ABBA order. It takes `--reference <old.wgsl>` and
+`--output <new-directory>`. `run_benchmark.py --asset-root <directory>` allows
+selecting a snapshot containing its own `assets/` directory.
+
+Following this experiment, comparison runs enable
+`BEVY_BENCHMARK_REQUIRE_FOCUS=1`: warmup must settle while focused, and any observed
+focus loss during measurement causes a failure exit. This is checked every frame,
+not inferred from the once-per-second metadata log. Ordinary benchmark runs retain
+their previous behavior unless this flag is set. The focus-loss failure path has
+a passing unit test; the new guard has not yet been exercised in another full
+windowed comparison. Do not rerun a long comparison without preserving foreground
+focus; the runner intentionally rejects interruption rather than accepting it.

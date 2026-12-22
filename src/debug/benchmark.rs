@@ -18,6 +18,7 @@ struct Benchmark {
     quiet_since: Option<f64>,
     last_phase: &'static str,
     finished: bool,
+    require_focus: bool,
 }
 
 pub(super) fn install(app: &mut App) {
@@ -38,6 +39,7 @@ pub(super) fn install(app: &mut App) {
         quiet_since: None,
         last_phase: "",
         finished: false,
+        require_focus: std::env::var("BEVY_BENCHMARK_REQUIRE_FOCUS").is_ok_and(|v| v == "1"),
     })
     .add_systems(Startup, start)
     .add_systems(PreUpdate, drive.after(bevy::input::InputSystems))
@@ -107,7 +109,13 @@ fn drive(world: &mut World) {
     if started.is_none() {
         let queue = world.resource::<ChunkLoadQueue>();
         let queued = !queue.to_load.is_empty() || !queue.to_unload.is_empty();
-        let busy = queued
+        let unfocused = world.resource::<Benchmark>().require_focus
+            && !world
+                .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
+                .iter(world)
+                .any(|window| window.focused);
+        let busy = unfocused
+            || queued
             || world
                 .query_filtered::<Entity, With<ChunkGenerationTask>>()
                 .iter(world)
@@ -151,6 +159,20 @@ fn drive(world: &mut World) {
 
 fn record(world: &mut World) {
     if world.resource::<Benchmark>().finished {
+        return;
+    }
+    if world.resource::<Benchmark>().require_focus
+        && world.resource::<Benchmark>().started.is_some()
+        && !world
+            .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
+            .iter(world)
+            .any(|window| window.focused)
+    {
+        let mut benchmark = world.resource_mut::<Benchmark>();
+        benchmark.writer.flush().expect("benchmark CSV flush");
+        benchmark.finished = true;
+        error!("BENCHMARK invalid: window lost focus during measurement");
+        world.write_message(AppExit::error());
         return;
     }
     let time = world.resource::<Time<Real>>();
@@ -200,6 +222,43 @@ fn record(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn strict_measurement_rejects_lost_window_focus() {
+        let path = std::env::temp_dir().join(format!("bevy-focus-test-{}.csv", std::process::id()));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let mut app = App::new();
+        app.add_message::<AppExit>();
+        app.insert_resource(Benchmark {
+            writer: BufWriter::new(file),
+            started: Some(0.0),
+            quiet_since: None,
+            last_phase: "idle",
+            finished: false,
+            require_focus: true,
+        });
+        app.world_mut().spawn((
+            Window {
+                focused: false,
+                ..default()
+            },
+            bevy::window::PrimaryWindow,
+        ));
+        record(app.world_mut());
+        assert!(app.world().resource::<Benchmark>().finished);
+        let exits: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Messages<AppExit>>()
+            .drain()
+            .collect();
+        assert_eq!(exits, vec![AppExit::error()]);
+        drop(app);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn route_is_continuous_and_returns_to_origin() {
         assert_eq!(route(20.0), ("walk", 0.0, 0.0));

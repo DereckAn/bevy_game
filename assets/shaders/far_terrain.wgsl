@@ -51,18 +51,26 @@ fn height_at(level: i32, node: vec2<i32>) -> f32 {
     return textureLoad(heights, node, level).r;
 }
 
-// ¿Dibuja ya el terreno cercano la columna de chunk de esta celda? Exacto en
-// los niveles cuya celda cabe en un chunk (0–3, hasta 3.2 m), que son los que
-// pueden tocar el campo cercano, también mientras una tesela vieja de nivel
-// 1–3 sigue viva esperando su reemplazo. Los niveles ≥ 4 empiezan a ≥ 1.6 km del
-// jugador: solo llegarían al campo cercano (224 m) viajando ~1.4 km antes de
-// que termine un intercambio.
-fn is_near_owned(cell: vec2<i32>) -> bool {
-    if (tile.origin.w > CHUNK_M) {
+// Skip a hierarchy node only when EVERY leaf centre belongs to one owned
+// chunk. Comparing first/last centres preserves the original leaf ownership
+// rule, including negative coordinates and tiles crossing chunk boundaries.
+// Larger nodes still descend normally; no assumption about neighbour ownership.
+fn is_near_owned_node(node: vec2<i32>, size: i32) -> bool {
+    if (f32(size) * tile.origin.w > CHUNK_M) {
         return false;
     }
-    let centre = tile.origin.xz + (vec2<f32>(cell) + 0.5) * tile.origin.w;
+    let first = node * size;
+    let centre = tile.origin.xz + (vec2<f32>(first) + 0.5) * tile.origin.w;
     let chunk = vec2<i32>(floor(centre / CHUNK_M));
+    if (size > 1) {
+        let last_centre = tile.origin.xz
+            + (vec2<f32>(first + vec2<i32>(size - 1)) + 0.5) * tile.origin.w;
+        let last_chunk = vec2<i32>(floor(last_centre / CHUNK_M));
+        if (any(last_chunk != chunk)) {
+            return false;
+        }
+    }
+    // The toroidal slot must still contain THIS chunk, not a wrapped neighbour.
     let texel = ((chunk % MASK_SIZE) + MASK_SIZE) % MASK_SIZE;
     return all(textureLoad(near_mask, texel, 0).xy == chunk);
 }
@@ -135,14 +143,14 @@ fn trace(o: vec3<f32>, d: vec3<f32>) -> Hit {
             t_exit = t_far;
             exit_axis = 1;
         }
-        // Columna del cercano = aire (`trace_with_air`). Los mips siguen
-        // contando su altura: el salto de nodos queda conservador.
-        var h = height_at(level, node);
-        if (level == 0 && is_near_owned(node)) {
-            h = -INF;
-        }
+        let h = height_at(level, node);
         let lowest = min(o.y + d.y * t, o.y + d.y * t_exit);
-        if (lowest > h) {
+        var skip = lowest > h;
+        // Rays above the height maximum need no coverage texture lookup.
+        if (!skip) {
+            skip = is_near_owned_node(node, size);
+        }
+        if (skip) {
             if (exit_axis == 1) {
                 return miss();
             }
