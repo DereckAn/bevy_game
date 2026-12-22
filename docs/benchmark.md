@@ -105,7 +105,33 @@ frame time in ms; the two runs without Tracy are the same binary:
 - A Rust build during a run raised mean idle from 13.9 to 21.1 ms: discard runs with
   that warning.
 - The load queue grew to about 50,000 chunks while moving in every run and did not
-  drain before the end.
+  drain before the end. Fixed in #69, see below.
+
+### Loading backlog (#69)
+
+About two thirds of the queued positions were only air or deep stone, but each one
+used up one of the 16 loads per frame. The unload budget had the same problem. Empty
+positions are now marked once per column and never queued.
+
+2026-12-22, M3 Max on AC power, offscreen, order before / after / after / before:
+
+| | Before 1 | After 1 | After 2 | Before 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Load time | 75 s | 29 s | 30 s | 79 s |
+| Queue, end of walk | 44,238 | 2,129 | 5,110 | 52,716 |
+| Queue, end of return | 50,422 | 2,374 | 12,870 | 67,265 |
+| Waiting to unload, end of walk | 36,957 | 37 | 32 | 45,096 |
+| Walk, median ms | 15.61 | 15.71 | 16.73 | 16.33 |
+| Return, median ms | 18.72 | 16.73 | 37.47 | 51.95 |
+
+The last two runs were disturbed by something outside the game (more than half of
+their return frames took over 33 ms), so trust the first pair for frame times.
+In that pair walk p99 rose from 22.4 to 28.6 ms and frames over 33 ms from 0.1 to
+0.5%: more real chunks are built per second. Nearest missing chunk while walking,
+median: 73 m before, 105 m after, which is the edge of the Real radius.
+
+The measured build still generated about 200 sky chunks above the spawn that the final
+code skips; the final code itself was not benchmarked.
 
 Not verified: that offscreen can measure an average below 8.3 ms. The cheapest scene
 tried (all three pixel bypasses) took 10.1 ms, against about 14 ms for the full one.
