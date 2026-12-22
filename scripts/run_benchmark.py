@@ -116,17 +116,18 @@ def main():
     parser.add_argument('--suite', action='store_true', help='run baseline, far, trees, voxels, then baseline again')
     parser.add_argument('--output', type=Path, help='new output directory')
     parser.add_argument('--asset-root', type=Path, help='directory containing an alternate assets folder')
+    parser.add_argument('--tracy', action='store_true', help='build with Tracy, to record a trace; adds its own cost')
     parser.add_argument('--skip-build', action='store_true', help='use an already built release binary')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     output = (args.output or root / 'benchmark_results' / (datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{os.getpid()}')).resolve()
     output.mkdir(parents=True, exist_ok=False)
     if not args.skip_build:
-        subprocess.run(['cargo', 'build', '--release', '--features', 'tracy', '--offline'], cwd=root, check=True)
+        subprocess.run(['cargo', 'build', '--release', '--features', 'tracy' if args.tracy else 'benchmark', '--offline'], cwd=root, check=True)
     runs = [('baseline', (0, 0, 0))]
     if args.suite:
         runs += [('far', (1, 0, 0)), ('trees', (0, 1, 0)), ('voxels', (0, 0, 1)), ('baseline-repeat', (0, 0, 0))]
-    report = {'version': 2, 'code': code_version(root), 'runs': {}}
+    report = {'version': 2, 'tracy': args.tracy, 'code': code_version(root), 'runs': {}}
     for label, flags in runs:
         env = os.environ.copy()
         env.pop('BEVY_PROFILE_CSV', None)

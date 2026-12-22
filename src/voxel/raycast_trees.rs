@@ -55,7 +55,7 @@ impl Material for TreeMaterial {
             Mesh::ATTRIBUTE_COLOR.at_shader_location(1),
             Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
         ])?];
-        #[cfg(feature = "tracy")]
+        #[cfg(feature = "benchmark")]
         crate::debug::gpu_profiling::isolate_fragment(
             descriptor,
             crate::debug::gpu_profiling::FragmentCategory::RaycastTrees,

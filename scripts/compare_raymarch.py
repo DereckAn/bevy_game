@@ -25,7 +25,7 @@ def main():
     for name, shader in [('old', before), ('new', after)]:
         shutil.copytree(root / 'assets', output / name / 'assets')
         (output / name / 'assets/shaders/far_terrain.wgsl').write_bytes(shader)
-    subprocess.run(['cargo', 'build', '--offline', '--release', '--features', 'tracy'], cwd=root, check=True)
+    subprocess.run(['cargo', 'build', '--offline', '--release', '--features', 'benchmark'], cwd=root, check=True)
     report = {'order': ['old-1', 'new-1', 'new-2', 'old-2'],
               'shader_sha256': {k: hashlib.sha256(v).hexdigest() for k,v in [('old',before),('new',after)]},
               'binary_sha256': hashlib.sha256((root / 'target/release/bevy_game').read_bytes()).hexdigest(),

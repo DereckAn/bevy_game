@@ -1,4 +1,4 @@
-//! Measurement-only hooks, compiled only with `--features tracy`.
+//! Measurement-only hooks, compiled only with `--features benchmark` (also part of `tracy`).
 use super::GpuToggles;
 use crate::{
     core::{GameState, WorldKind, WorldSeed},
