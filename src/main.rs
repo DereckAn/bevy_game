@@ -28,12 +28,12 @@ use physics::PhysicsPlugin;
 use player::PlayerPlugin; // Importa PlayerPlugin desde nuestro módulo player
 use sky::SkyPlugin; // Importa SkyPlugin (atmósfera, día/noche, nubes)
 use voxel::{
-    BaseChunk, ChunkCollider, ChunkLOD, ChunkLoadQueue, ChunkMap, ChunkMaterials, ColumnLods, SpatialHashGrid,
+    BaseChunk, ChunkCollider, ChunkLoadQueue, ChunkMap, ChunkMaterials, ColumnLods,
     WaterMesh, build_chunk_collider, complete_chunk_generation_system, complete_chunk_mesh_system,
     evict_real_to_lod_system,
     greedy_mesh_basechunk_simple, greedy_mesh_basechunk_water_simple, load_chunks_system,
     remesh_dirty_chunks_system, retire_covered_lods_system, start_voxel_breaking_system,
-    teardown_world, unload_chunks_system, update_chunk_load_queue, update_chunk_lod_system,
+    teardown_world, unload_chunks_system, update_chunk_load_queue,
     update_chunk_colliders_system, update_frustum_culling, update_voxel_breaking_system, TerrainGenerator, VoxelDiffs,
 };
 
@@ -77,7 +77,6 @@ fn main() {
         })
         .insert_resource(ChunkLoadQueue::default())
         .insert_resource(ColumnLods::default())
-        .insert_resource(SpatialHashGrid::default())
         .init_resource::<VoxelDiffs>()
         .init_resource::<ChunkMaterials>()
         // El terreno se genera solo al empezar partida, no al reanudar desde pausa
@@ -96,7 +95,6 @@ fn main() {
                 start_voxel_breaking_system,
                 update_voxel_breaking_system,
                 remesh_dirty_chunks_system,
-                update_chunk_lod_system,
                 // Sistemas de carga dinámica de chunks (async)
                 update_chunk_load_queue,
                 load_chunks_system,
@@ -185,10 +183,9 @@ fn setup(
 
         let mut ec = commands.spawn((
             Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(chunk_materials.real_handle(ChunkLOD::Ultra)),
+            MeshMaterial3d(chunk_materials.chunk_handle()),
             Transform::default(),
             base_chunk,
-            ChunkLOD::Ultra,
         ));
 
         if let Some(collider) = collider {

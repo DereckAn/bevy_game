@@ -8,8 +8,8 @@ use crate::{
     physics::{Collider, RigidBody, create_terrain_collider},
     player::Player,
     voxel::{
-        BaseChunk, ChunkLOD, ChunkMap, ChunkMaterial, LodChunk, LodLevel, MeshLayer,
-        NeighborBorders, PaletteExtension, SpatialHashGrid, TerrainGenerator, VoxelDiffs,
+        BaseChunk, ChunkMap, ChunkMaterial, LodChunk, LodLevel, MeshLayer,
+        NeighborBorders, PaletteExtension, TerrainGenerator, VoxelDiffs,
         greedy_mesh_with_borders, mesh_lod_chunk,
     },
 };
@@ -92,10 +92,8 @@ impl ChunkType {
 /// `cull_mode`, así el GPU descarta las caras traseras (≈mitad de fragmentos).
 #[derive(Resource)]
 pub struct ChunkMaterials {
-    /// Por nivel de `ChunkLOD` (chunks reales): Ultra, High, Medium, Low, Minimal
-    real: [Handle<ChunkMaterial>; 5],
-    /// Por nivel de `LodLevel` (chunks LOD): Medium, Low, Minimal
-    lod: [Handle<StandardMaterial>; 3],
+    /// Terreno (chunks Real y LOD): uno solo para todos, así se agrupan.
+    chunk: Handle<ChunkMaterial>,
     /// Agua: material translúcido compartido (turquesa, `AlphaMode::Blend`).
     water: Handle<StandardMaterial>,
 }
@@ -103,37 +101,17 @@ pub struct ChunkMaterials {
 impl FromWorld for ChunkMaterials {
     fn from_world(world: &mut World) -> Self {
         // Base blanca: el color real del suelo viene de los vertex colors; la
-        // extensión de paleta aplica la variación de tono por voxel. 5 handles
-        // iguales para que `real_handle` siga indexando por ChunkLOD aunque
-        // `update_chunk_lod_system` los intercambie.
-        let real = {
-            let mut materials = world.resource_mut::<Assets<ChunkMaterial>>();
-            [(); 5].map(|_| {
-                materials.add(ChunkMaterial {
-                    base: StandardMaterial {
-                        base_color: Color::WHITE,
-                        ..default()
-                    },
-                    extension: PaletteExtension::default(),
-                })
-            })
-        };
-
-        // Colores de debug por nivel LOD (naranja → rojo según distancia)
-        let lod = {
-            let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-            [
-                Color::srgb(1.0, 0.6, 0.0), // Medium (32-64 chunks)
-                Color::srgb(1.0, 0.3, 0.0), // Low (64-128)
-                Color::srgb(0.8, 0.0, 0.0), // Minimal (128+)
-            ]
-            .map(|color| {
-                materials.add(StandardMaterial {
-                    base_color: color,
+        // extensión de paleta aplica la variación de tono por voxel.
+        let chunk = world
+            .resource_mut::<Assets<ChunkMaterial>>()
+            .add(ChunkMaterial {
+                base: StandardMaterial {
+                    base_color: Color::WHITE,
                     ..default()
-                })
-            })
-        };
+                },
+                extension: PaletteExtension::default(),
+            });
+
 
         // Material del agua: turquesa translúcido. El color/alpha viven aquí (los
         // vertex colors del agua son blancos). `cull_mode: None` para ver la
@@ -161,20 +139,13 @@ impl FromWorld for ChunkMaterials {
             })
         };
 
-        Self { real, lod, water }
+        Self { chunk, water }
     }
 }
 
 impl ChunkMaterials {
-    pub fn real_handle(&self, lod: ChunkLOD) -> Handle<ChunkMaterial> {
-        let idx = match lod {
-            ChunkLOD::Ultra => 0,
-            ChunkLOD::High => 1,
-            ChunkLOD::Medium => 2,
-            ChunkLOD::Low => 3,
-            ChunkLOD::Minimal => 4,
-        };
-        self.real[idx].clone()
+    pub fn chunk_handle(&self) -> Handle<ChunkMaterial> {
+        self.chunk.clone()
     }
 
     /// Handle del material de agua translúcido (compartido por todos los chunks).
@@ -252,7 +223,6 @@ pub struct ChunkMeshTask(Task<(Mesh, Option<Mesh>)>);
 pub fn teardown_world(
     mut commands: Commands,
     mut chunk_map: ResMut<ChunkMap>,
-    mut spatial_hash: ResMut<SpatialHashGrid>,
     mut load_queue: ResMut<ChunkLoadQueue>,
     mut column_lods: ResMut<ColumnLods>,
     chunks: Query<
@@ -278,7 +248,6 @@ pub fn teardown_world(
 
     chunk_map.chunks.clear();
     voxel_diffs.chunks.clear();
-    spatial_hash.clear();
     column_lods.columns.clear(); // las entidades LOD ya se despawnearon vía `chunks`
     *load_queue = ChunkLoadQueue::default();
 }
@@ -382,7 +351,6 @@ pub fn update_chunk_load_queue(
 pub fn load_chunks_system(
     mut commands: Commands,
     mut chunk_map: ResMut<ChunkMap>,
-    mut spatial_hash: ResMut<SpatialHashGrid>,
     mut load_queue: ResMut<ChunkLoadQueue>,
     mut column_lods: ResMut<ColumnLods>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -413,7 +381,6 @@ pub fn load_chunks_system(
                     // Crear entidad placeholder y marcarla como "en generación"
                     let chunk_entity = commands.spawn_empty().id();
                     chunk_map.chunks.insert(chunk_pos, chunk_entity);
-                    spatial_hash.insert(chunk_pos);
 
                     // Saltar chunks enteramente por encima del terreno: son puro
                     // aire, sin geometría ni colisión. Se marcan con EmptyChunk
@@ -463,7 +430,7 @@ pub fn load_chunks_system(
 
                 ChunkType::Lod => {
                     // Un LOD por columna: heightmap de superficie (síncrono, barato).
-                    // Vive en `ColumnLods`, NO en `chunk_map`/`spatial_hash`.
+                    // Vive en `ColumnLods`, NO en `chunk_map`.
                     let column = IVec2::new(chunk_pos.x, chunk_pos.z);
                     if column_lods.columns.contains_key(&column) {
                         continue;
@@ -519,10 +486,9 @@ fn spawn_column_lod(
         commands
             .spawn((
                 Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(chunk_materials.real_handle(ChunkLOD::Ultra)),
+                MeshMaterial3d(chunk_materials.chunk_handle()),
                 Transform::from_xyz(0.0, -LOD_DROP, 0.0),
                 lod_chunk,
-                ChunkLOD::from_distance(distance_chunks as f32),
                 // Las teselas LOD quedan fuera del alcance de sombras (80 m), pero
                 // las cascadas igual las dibujaban como proyectoras
                 bevy::light::NotShadowCaster,
@@ -641,8 +607,7 @@ pub fn complete_chunk_mesh_system(
         let mut ec = commands.entity(entity);
         ec.insert((
             Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(chunk_materials.real_handle(ChunkLOD::Ultra)),
-            ChunkLOD::Ultra,
+            MeshMaterial3d(chunk_materials.chunk_handle()),
         ));
         // El agua es una entidad hija (mismo espacio-mundo): se despawnea en
         // cascada con el chunk al descargarse. Sin collider: se atraviesa.
@@ -662,7 +627,6 @@ pub fn complete_chunk_mesh_system(
 pub fn unload_chunks_system(
     mut commands: Commands,
     mut chunk_map: ResMut<ChunkMap>,
-    mut spatial_hash: ResMut<SpatialHashGrid>,
     mut load_queue: ResMut<ChunkLoadQueue>,
 ) {
     // Descargar hasta MAX_CHUNKS_TO_UNLOAD_PER_FRAME chunks por frame
@@ -681,7 +645,6 @@ pub fn unload_chunks_system(
             // despawnear la entidad vieja.
             if chunk_map.chunks.get(&chunk_pos) == Some(&entity) {
                 chunk_map.chunks.remove(&chunk_pos);
-                spatial_hash.remove(chunk_pos);
             }
             commands.entity(entity).despawn();
         }
@@ -937,7 +900,6 @@ pub fn evict_real_to_lod_system(
     mut commands: Commands,
     mut column_lods: ResMut<ColumnLods>,
     mut chunk_map: ResMut<ChunkMap>,
-    mut spatial_hash: ResMut<SpatialHashGrid>,
     mut load_queue: ResMut<ChunkLoadQueue>,
     mut meshes: ResMut<Assets<Mesh>>,
     chunk_materials: Res<ChunkMaterials>,
@@ -1002,7 +964,6 @@ pub fn evict_real_to_lod_system(
     // 2) Sacar del mapa YA (para no re-encolar) y despawnear con presupuesto.
     for (pos, entity) in to_remove {
         chunk_map.chunks.remove(&pos);
-        spatial_hash.remove(pos);
         load_queue.to_unload.push((pos, entity));
     }
 }
