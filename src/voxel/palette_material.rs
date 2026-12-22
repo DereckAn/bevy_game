@@ -24,7 +24,7 @@ pub type ChunkMaterial = ExtendedMaterial<StandardMaterial, PaletteExtension>;
 pub struct PaletteExtension {}
 
 impl MaterialExtension for PaletteExtension {
-    #[cfg(feature = "tracy")]
+    #[cfg(feature = "benchmark")]
     fn specialize(
         _: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,

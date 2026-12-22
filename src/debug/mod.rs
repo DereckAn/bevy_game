@@ -2,11 +2,11 @@
 // DEBUG Y PROFILING TOOLS
 // ============================================================================
 
-#[cfg(feature = "tracy")]
+#[cfg(feature = "benchmark")]
 mod profiling;
-#[cfg(feature = "tracy")]
+#[cfg(feature = "benchmark")]
 mod benchmark;
-#[cfg(feature = "tracy")]
+#[cfg(feature = "benchmark")]
 pub mod gpu_profiling;
 
 use bevy::prelude::*;
@@ -35,7 +35,7 @@ impl Plugin for DebugPlugin {
 
         // Al cambiar a la ventana de Tracy, Bevy limitaría el juego a 60 Hz y
         // falsearía la traza
-        #[cfg(feature = "tracy")]
+        #[cfg(feature = "benchmark")]
         {
             app.insert_resource(bevy::winit::WinitSettings::continuous());
             profiling::install(app);

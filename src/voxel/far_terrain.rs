@@ -77,7 +77,7 @@ pub struct FarTerrainPlugin;
 
 impl Plugin for FarTerrainPlugin {
     fn build(&self, app: &mut App) {
-        #[cfg(feature = "tracy")]
+        #[cfg(feature = "benchmark")]
         app.add_systems(Last, report_far_workload);
         let readiness = FarReadiness::default();
         let near_readiness = NearReadiness::default();
@@ -267,7 +267,7 @@ impl Material for FarTileMaterial {
         _layout: &MeshVertexBufferLayoutRef,
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        #[cfg(feature = "tracy")]
+        #[cfg(feature = "benchmark")]
         crate::debug::gpu_profiling::isolate_fragment(
             descriptor,
             crate::debug::gpu_profiling::FragmentCategory::FarTerrain,
@@ -748,7 +748,7 @@ fn heights_image(tile: &TileHeights) -> Image {
 }
 
 /// Sample counts without acquiring the shared render-readiness locks.
-#[cfg(feature = "tracy")]
+#[cfg(feature = "benchmark")]
 fn report_far_workload(time: Res<Time<Real>>, far: Res<FarTiles>, mut last: Local<f64>) {
     let now = time.elapsed_secs_f64();
     if now - *last < 1.0 {
@@ -942,7 +942,7 @@ mod tests {
     }
 }
 
-#[cfg(feature = "tracy")]
+#[cfg(feature = "benchmark")]
 pub(crate) fn benchmark_far_ready(world: &World) -> bool {
     world.get_resource::<FarTiles>().is_some_and(|far| {
         !far.desired.is_empty() && far.queue.is_empty() && far.pending.is_empty()

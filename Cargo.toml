@@ -14,7 +14,9 @@ futures-lite = "2.5.0"
 
 # `cargo run --release --features tracy` y conectar el visor Tracy 0.14.x (`brew install tracy`)
 [features]
-tracy = ["bevy/trace_tracy"]
+tracy = ["bevy/trace_tracy", "benchmark"]
+# Benchmark automático sin Tracy: `python3 scripts/run_benchmark.py`
+benchmark = []
 
 # Compilación rápida en desarrollo
 [profile.dev]
