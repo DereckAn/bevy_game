@@ -2,8 +2,10 @@
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
-from run_benchmark import read_log, summarize, warnings_for
+import run_benchmark
+from run_benchmark import read_log, run_game, summarize, warnings_for
 
 GOOD_LOG = '''\x1b[2m2026\x1b[0m \x1b[32m INFO\x1b[0m BENCHMARK scene=00ff
  INFO BENCHMARK loaded_s=71.5
@@ -13,7 +15,7 @@ GOOD_LOG = '''\x1b[2m2026\x1b[0m \x1b[32m INFO\x1b[0m BENCHMARK scene=00ff
  INFO PROFILE window: pixels=2560x1440 scale=2 focused=false
  INFO BENCHMARK complete
 '''
-GOOD_CONDITIONS = {'power': 'AC Power', 'focused_share': 1.0, 'resolutions': ['2560x1440'], 'compiler_running': False}
+GOOD_CONDITIONS = {'power': 'AC Power', 'focused_share': 1.0, 'resolutions': ['2560x1440'], 'compiler_ran': False}
 
 
 class ReadLog(unittest.TestCase):
@@ -55,6 +57,18 @@ class Summarize(unittest.TestCase):
     def test_rejects_missing_phases(self):
         with self.assertRaisesRegex(RuntimeError, 'incomplete'):
             self.summary(['idle', 'walk'])
+
+
+class RunGame(unittest.TestCase):
+    def test_reports_exit_code_and_memory(self):
+        with mock.patch.object(run_benchmark, 'pids_of', return_value=set()):
+            exit_code, peak_memory, _ = run_game(['sh', '-c', 'exit 3'], 10)
+        self.assertEqual((exit_code, peak_memory > 0), (3, True))
+
+    def test_rejects_a_game_that_starts_during_the_run(self):
+        with mock.patch.object(run_benchmark, 'pids_of', side_effect=[set(), {1}]):
+            with self.assertRaisesRegex(RuntimeError, 'started during'):
+                run_game(['sleep', '30'], 10)
 
 
 if __name__ == '__main__':

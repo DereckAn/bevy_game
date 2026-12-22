@@ -36,7 +36,10 @@ def summarize(path):
 
 
 def run_game(command, timeout_s, **options):
-    """Run the game and return its exit code and peak memory in bytes."""
+    """Run the game; return its exit code, peak memory in bytes and whether rustc ran meanwhile."""
+    if pids_of('bevy_game'):
+        raise RuntimeError('another bevy_game is running; both runs would be invalid')
+    compiler_ran = False
     process = subprocess.Popen(command, **options)
     deadline = time.monotonic() + timeout_s
     try:
@@ -46,13 +49,16 @@ def run_game(command, timeout_s, **options):
                 break
             if time.monotonic() > deadline:
                 raise RuntimeError(f'no result after {timeout_s} s')
-            time.sleep(0.2)
+            if pids_of('bevy_game') - {process.pid}:
+                raise RuntimeError('another bevy_game started during the run')
+            compiler_ran = compiler_ran or bool(pids_of('rustc'))
+            time.sleep(1)
     except BaseException:
         process.kill()
         raise
     process.returncode = os.waitstatus_to_exitcode(status)
     # ru_maxrss is in bytes on macOS and in KiB on Linux.
-    return process.returncode, usage.ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
+    return process.returncode, usage.ru_maxrss * (1 if sys.platform == 'darwin' else 1024), compiler_ran
 
 
 def output_of(*command, cwd=None):
@@ -72,8 +78,8 @@ def power_source():
     return match and match[1]
 
 
-def is_running(process):
-    return subprocess.run(['pgrep', '-x', process], stdout=subprocess.DEVNULL).returncode == 0
+def pids_of(process):
+    return {int(pid) for pid in subprocess.run(['pgrep', '-x', process], text=True, capture_output=True).stdout.split()}
 
 
 def read_log(text):
@@ -100,7 +106,7 @@ def warnings_for(conditions):
         warnings.append(f"window focused in only {conditions['focused_share']:.0%} of samples")
     if len(conditions['resolutions']) != 1:
         warnings.append(f"resolution changed: {conditions['resolutions']}")
-    if conditions['compiler_running']:
+    if conditions['compiler_ran']:
         warnings.append('a Rust build was running')
     return warnings
 
@@ -122,9 +128,6 @@ def main():
         runs += [('far', (1, 0, 0)), ('trees', (0, 1, 0)), ('voxels', (0, 0, 1)), ('baseline-repeat', (0, 0, 0))]
     report = {'version': 2, 'code': code_version(root), 'runs': {}}
     for label, flags in runs:
-        if is_running('bevy_game'):
-            raise RuntimeError('another bevy_game is running; both runs would be invalid')
-        compiler_running = is_running('rustc')
         env = os.environ.copy()
         env.pop('BEVY_PROFILE_CSV', None)
         env['BEVY_ASSET_ROOT'] = str(args.asset_root.resolve() if args.asset_root else root)
@@ -133,8 +136,8 @@ def main():
             env[f'BEVY_PROFILE_SKIP_{name}'] = str(value)
         print(f'Running {label}; automatic map, warmup and route. Output: {output}', flush=True)
         with (output / f'{label}.log').open('x') as log:
-            exit_code, peak_memory = run_game([str(root / 'target/release/bevy_game')], 360, cwd=root,
-                                              env=env, stdout=log, stderr=subprocess.STDOUT)
+            exit_code, peak_memory, compiler_ran = run_game([str(root / 'target/release/bevy_game')], 360, cwd=root,
+                                                            env=env, stdout=log, stderr=subprocess.STDOUT)
         log_path = output / f'{label}.log'
         try:
             conditions = read_log(log_path.read_text())
@@ -142,7 +145,7 @@ def main():
             raise RuntimeError(f'{label}: {error}; inspect {log_path}') from None
         if exit_code:
             raise RuntimeError(f'{label} exited with code {exit_code}; inspect {log_path}')
-        conditions.update(power=power_source(), compiler_running=compiler_running or is_running('rustc'))
+        conditions.update(power=power_source(), compiler_ran=compiler_ran)
         warnings = warnings_for(conditions)
         report['runs'][label] = {'flags': flags, 'conditions': conditions, 'warnings': warnings,
                                  'peak_memory_gb': round(peak_memory / 1e9, 2), 'phases': summarize(output / f'{label}.csv')}
