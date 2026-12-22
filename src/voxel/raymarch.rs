@@ -17,6 +17,11 @@ const MAX_STEPS: u32 = 512;
 /// más grueso redondea su altura hasta 1 celda propia, más 1 de margen.
 const BORDER_MARGIN: f32 = 2.0;
 
+/// Altura de una columna que no existe (fuera del mapa): muy por debajo de
+/// cualquier fondo de caja, así todo rayo pasa por encima. No cuenta para el
+/// fondo de la caja.
+pub const NO_COLUMN: f32 = -1.0e9;
+
 /// Alturas de una tesela con su cadena de máximos.
 pub struct TileHeights {
     /// `mips[m]` tiene (64>>m)² alturas; cada una es el máximo de los 2^m×2^m
@@ -40,7 +45,12 @@ impl TileHeights {
     /// `heights` en orden fila a fila: índice `x + z * 64`.
     pub fn new(heights: Vec<f32>) -> Self {
         assert_eq!(heights.len(), TILE_CELLS * TILE_CELLS);
-        let bottom = heights.iter().copied().fold(f32::INFINITY, f32::min) - 1.0;
+        let bottom = heights
+            .iter()
+            .copied()
+            .filter(|&h| h > NO_COLUMN)
+            .fold(f32::INFINITY, f32::min)
+            - 1.0;
         let mut mips = vec![heights];
         for m in 1..MIP_COUNT {
             let prev = &mips[m - 1];

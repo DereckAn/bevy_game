@@ -22,7 +22,7 @@ Dev profile uses opt-level=1 for fast compilation; dependencies compile at opt-l
 
 ### Voxel System (`src/voxel/` — bulk of the codebase)
 
-**Chunk model**: 32x32x32 voxels of 0.1 m per `BaseChunk` (3.2 m), heap-allocated. VoxelType is `#[repr(u8)]` (terrain, vegetation and water materials). Constants in `src/core/constants.rs`. The map is finite: `WORLD_CHUNK_RADIUS = 128` (~820 m per side).
+**Chunk model**: 32x32x32 voxels of 0.1 m per `BaseChunk` (3.2 m), heap-allocated. VoxelType is `#[repr(u8)]` (terrain, vegetation and water materials). Constants in `src/core/constants.rs`. The map is finite: a 5 km (X) × 15 km (Z) rectangle centred on the origin (`MAP_HALF_EXTENT_M`, `is_inside_map`).
 
 **Terrain generation pipeline** (async, parallelized with Rayon):
 1. `biomes.rs` — `BiomeGenerator::generate_height(x, z)`: one height per column from FastNoiseLite; relief depends on `WorldKind` (Normal, Desert, Ice, Mangrove, Test, Benchmark), chosen in the menu

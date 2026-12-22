@@ -40,7 +40,7 @@ All distances are **horizontal** (X/Z); Y is ignored.
 | `LOD_DROP` | 0.3 m | LODs render this far **below** the true surface so a Real chunk on top wins the depth test (no z-fighting during the overlap). |
 
 One chunk = `BASE_CHUNK_SIZE * VOXEL_SIZE` = 32 × 0.1 = **3.2 m**.
-`WORLD_CHUNK_RADIUS` (in `core::constants`) hard-caps the finite world.
+`MAP_HALF_EXTENT_M` (in `core::constants`) hard-caps the finite world: a chunk column loads only if its centre is inside the map (`is_inside_map`).
 
 ---
 
