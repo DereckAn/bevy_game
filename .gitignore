@@ -1,4 +1,5 @@
 /target
+/benchmark_results
 .vscode 
 .kiro
 world_cacheCLAUDE.local.md
