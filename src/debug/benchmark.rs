@@ -2,12 +2,13 @@
 use crate::{
     core::{GameState, WorldKind, WorldSeed},
     player::Player,
-    voxel::{ChunkGenerationTask, ChunkLoadQueue, ChunkMeshTask},
+    voxel::{BaseChunk, ChunkGenerationTask, ChunkLoadQueue, ChunkMeshTask},
 };
 use bevy::{app::AppExit, prelude::*};
 use bevy_rapier3d::prelude::{RigidBody, Velocity};
 use std::{
     fs::OpenOptions,
+    hash::{DefaultHasher, Hasher},
     io::{BufWriter, Write},
 };
 
@@ -58,6 +59,24 @@ fn start(
     *kind = WorldKind::Benchmark;
     *seed = WorldSeed::TEST;
     state.set(GameState::InGame);
+    info!("BENCHMARK scene={:016x}", scene_fingerprint());
+}
+
+/// Hash of the voxels around the start of the lane. The map is built by the live
+/// terrain, tree and grass code: results with different values are not comparable.
+fn scene_fingerprint() -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for x in -4..=4 {
+        for y in 0..=3 {
+            for z in -3..=0 {
+                let chunk = BaseChunk::new(IVec3::new(x, y, z), WorldSeed::TEST.0, WorldKind::Benchmark);
+                for voxel in chunk.voxel_types.as_flattened().as_flattened() {
+                    hasher.write_u8(*voxel as u8);
+                }
+            }
+        }
+    }
+    hasher.finish()
 }
 
 // Position is an absolute function of elapsed time: frame rate cannot alter the route.
@@ -257,6 +276,11 @@ mod tests {
         assert_eq!(exits, vec![AppExit::error()]);
         drop(app);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn scene_fingerprint_is_the_same_on_every_call() {
+        assert_eq!(scene_fingerprint(), scene_fingerprint());
     }
 
     #[test]

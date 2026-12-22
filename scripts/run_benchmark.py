@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -28,6 +29,55 @@ def summarize(path):
     return result
 
 
+def output_of(*command, cwd=None):
+    return subprocess.run(command, cwd=cwd, text=True, capture_output=True, check=True).stdout.strip()
+
+
+def code_version(root):
+    return {'commit': output_of('git', 'rev-parse', 'HEAD', cwd=root),
+            'uncommitted_changes': bool(output_of('git', 'status', '--porcelain', cwd=root))}
+
+
+def power_source():
+    """'AC Power' or 'Battery Power'; None where it cannot be read."""
+    if sys.platform != 'darwin':
+        return None
+    match = re.search(r"drawing from '(.+)'", output_of('pmset', '-g', 'batt'))
+    return match and match[1]
+
+
+def is_running(process):
+    return subprocess.run(['pgrep', '-x', process], stdout=subprocess.DEVNULL).returncode == 0
+
+
+def read_log(text):
+    """Reject a run that logged errors; otherwise return the conditions it was measured in."""
+    text = re.sub(r'\x1b\[[0-9;]*m', '', text)
+    errors = [line for line in text.splitlines() if ' ERROR ' in line or 'panicked at' in line]
+    if errors:
+        raise RuntimeError(f'the game logged {len(errors)} error(s), first: {errors[0][:300]}')
+    if 'BENCHMARK complete' not in text:
+        raise RuntimeError('the route did not finish')
+    measured = text[text.index('BENCHMARK phase=idle'):]
+    windows = re.findall(r'PROFILE window: pixels=(\S+) .*focused=(true|false)', measured)
+    return {'scene': re.search(r'BENCHMARK scene=(\w+)', text)[1],
+            'resolutions': sorted({pixels for pixels, _ in windows}),
+            'focused_share': sum(focused == 'true' for _, focused in windows) / len(windows)}
+
+
+def warnings_for(conditions):
+    warnings = []
+    if conditions['power'] == 'Battery Power':
+        warnings.append('running on battery')
+    if conditions['focused_share'] < 1:
+        warnings.append(f"window focused in only {conditions['focused_share']:.0%} of samples")
+    if len(conditions['resolutions']) != 1:
+        warnings.append(f"resolution changed: {conditions['resolutions']}")
+    if conditions['compiler_running']:
+        warnings.append('a Rust build was running')
+    return warnings
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', action='store_true', help='run baseline, far, trees, voxels, then baseline again')
@@ -36,15 +86,18 @@ def main():
     parser.add_argument('--skip-build', action='store_true', help='use an already built release binary')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    output = (args.output or Path('/tmp') / ('bevy-benchmark-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{os.getpid()}')).resolve()
+    output = (args.output or root / 'benchmark_results' / (datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{os.getpid()}')).resolve()
     output.mkdir(parents=True, exist_ok=False)
     if not args.skip_build:
         subprocess.run(['cargo', 'build', '--release', '--features', 'tracy', '--offline'], cwd=root, check=True)
     runs = [('baseline', (0, 0, 0))]
     if args.suite:
         runs += [('far', (1, 0, 0)), ('trees', (0, 1, 0)), ('voxels', (0, 0, 1)), ('baseline-repeat', (0, 0, 0))]
-    report = {'version': 1, 'runs': {}}
+    report = {'version': 2, 'code': code_version(root), 'runs': {}}
     for label, flags in runs:
+        if is_running('bevy_game'):
+            raise RuntimeError('another bevy_game is running; both runs would be invalid')
+        compiler_running = is_running('rustc')
         env = os.environ.copy()
         env.pop('BEVY_PROFILE_CSV', None)
         env['BEVY_ASSET_ROOT'] = str(args.asset_root.resolve() if args.asset_root else root)
@@ -55,13 +108,21 @@ def main():
         with (output / f'{label}.log').open('x') as log:
             result = subprocess.run([str(root / 'target/release/bevy_game')], cwd=root,
                                     env=env, stdout=log, stderr=subprocess.STDOUT, timeout=360)
-        log_text = (output / f'{label}.log').read_text()
-        if result.returncode or 'BENCHMARK complete' not in log_text:
-            raise RuntimeError(f'{label} failed or was interrupted; inspect {output / (label + ".log")}')
-        report['runs'][label] = {'flags': flags, 'phases': summarize(output / f'{label}.csv')}
+        log_path = output / f'{label}.log'
+        try:
+            conditions = read_log(log_path.read_text())
+        except RuntimeError as error:
+            raise RuntimeError(f'{label}: {error}; inspect {log_path}') from None
+        if result.returncode:
+            raise RuntimeError(f'{label} exited with code {result.returncode}; inspect {log_path}')
+        conditions.update(power=power_source(), compiler_running=compiler_running or is_running('rustc'))
+        warnings = warnings_for(conditions)
+        report['runs'][label] = {'flags': flags, 'conditions': conditions, 'warnings': warnings, 'phases': summarize(output / f'{label}.csv')}
         (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
         for phase, stats in report['runs'][label]['phases'].items():
             print(f"  {phase}: mean {stats['mean_ms']:.2f} ms, p95 {stats['p95_ms']:.2f} ms")
+        for warning in warnings:
+            print(f'  WARNING: {warning}')
     print(f'Completed. Results: {output / "summary.json"}')
 
 
