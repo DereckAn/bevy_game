@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 
 def summarize(path):
@@ -17,16 +18,41 @@ def summarize(path):
     with path.open() as file:
         for row in csv.DictReader(file):
             if row['phase'] in ('idle', 'walk', 'turn', 'return'):
-                groups.setdefault(row['phase'], []).append(float(row['frame_ms']))
+                groups.setdefault(row['phase'], []).append(row)
     result = {}
-    for phase, samples in groups.items():
-        samples.sort()
+    for phase, rows in groups.items():
+        samples = sorted(float(row['frame_ms']) for row in rows)
+        queued = [int(row['queued']) for row in rows]
         rank = lambda p: samples[max(0, math.ceil(len(samples) * p) - 1)]
         result[phase] = dict(frames=len(samples), mean_ms=sum(samples)/len(samples),
-                             p50_ms=rank(.5), p95_ms=rank(.95), p99_ms=rank(.99), max_ms=samples[-1])
+                             p50_ms=rank(.5), p95_ms=rank(.95), p99_ms=rank(.99), max_ms=samples[-1],
+                             over_16_7_ms_share=sum(ms > 16.7 for ms in samples)/len(samples),
+                             over_33_3_ms_share=sum(ms > 33.3 for ms in samples)/len(samples),
+                             queued_max=max(queued), queued_end=queued[-1],
+                             chunks_end=int(rows[-1]['chunks']))
     if set(result) != {'idle', 'walk', 'turn', 'return'}:
         raise RuntimeError('incomplete benchmark phases')
     return result
+
+
+def run_game(command, timeout_s, **options):
+    """Run the game and return its exit code and peak memory in bytes."""
+    process = subprocess.Popen(command, **options)
+    deadline = time.monotonic() + timeout_s
+    try:
+        while True:
+            pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+            if pid:
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError(f'no result after {timeout_s} s')
+            time.sleep(0.2)
+    except BaseException:
+        process.kill()
+        raise
+    process.returncode = os.waitstatus_to_exitcode(status)
+    # ru_maxrss is in bytes on macOS and in KiB on Linux.
+    return process.returncode, usage.ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
 
 
 def output_of(*command, cwd=None):
@@ -61,6 +87,7 @@ def read_log(text):
     measured = text[text.index('BENCHMARK phase=idle'):]
     windows = re.findall(r'PROFILE window: pixels=(\S+) .*focused=(true|false)', measured)
     return {'scene': re.search(r'BENCHMARK scene=(\w+)', text)[1],
+            'load_s': float(re.search(r'BENCHMARK loaded_s=([\d.]+)', text)[1]),
             'resolutions': sorted({pixels for pixels, _ in windows}),
             'focused_share': sum(focused == 'true' for _, focused in windows) / len(windows)}
 
@@ -106,21 +133,24 @@ def main():
             env[f'BEVY_PROFILE_SKIP_{name}'] = str(value)
         print(f'Running {label}; automatic map, warmup and route. Output: {output}', flush=True)
         with (output / f'{label}.log').open('x') as log:
-            result = subprocess.run([str(root / 'target/release/bevy_game')], cwd=root,
-                                    env=env, stdout=log, stderr=subprocess.STDOUT, timeout=360)
+            exit_code, peak_memory = run_game([str(root / 'target/release/bevy_game')], 360, cwd=root,
+                                              env=env, stdout=log, stderr=subprocess.STDOUT)
         log_path = output / f'{label}.log'
         try:
             conditions = read_log(log_path.read_text())
         except RuntimeError as error:
             raise RuntimeError(f'{label}: {error}; inspect {log_path}') from None
-        if result.returncode:
-            raise RuntimeError(f'{label} exited with code {result.returncode}; inspect {log_path}')
+        if exit_code:
+            raise RuntimeError(f'{label} exited with code {exit_code}; inspect {log_path}')
         conditions.update(power=power_source(), compiler_running=compiler_running or is_running('rustc'))
         warnings = warnings_for(conditions)
-        report['runs'][label] = {'flags': flags, 'conditions': conditions, 'warnings': warnings, 'phases': summarize(output / f'{label}.csv')}
+        report['runs'][label] = {'flags': flags, 'conditions': conditions, 'warnings': warnings,
+                                 'peak_memory_gb': round(peak_memory / 1e9, 2), 'phases': summarize(output / f'{label}.csv')}
         (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
         for phase, stats in report['runs'][label]['phases'].items():
-            print(f"  {phase}: mean {stats['mean_ms']:.2f} ms, p95 {stats['p95_ms']:.2f} ms")
+            print(f"  {phase}: mean {stats['mean_ms']:.2f} ms, p95 {stats['p95_ms']:.2f} ms, "
+                  f"over 33 ms {stats['over_33_3_ms_share']:.1%}, queue at end {stats['queued_end']}")
+        print(f"  loaded in {conditions['load_s']:.0f} s, peak memory {peak_memory / 1e9:.1f} GB")
         for warning in warnings:
             print(f'  WARNING: {warning}')
     print(f'Completed. Results: {output / "summary.json"}')

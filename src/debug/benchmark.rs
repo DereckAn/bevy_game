@@ -2,7 +2,7 @@
 use crate::{
     core::{GameState, WorldKind, WorldSeed},
     player::Player,
-    voxel::{BaseChunk, ChunkGenerationTask, ChunkLoadQueue, ChunkMeshTask},
+    voxel::{BaseChunk, ChunkGenerationTask, ChunkLoadQueue, ChunkMeshTask, LodChunk},
 };
 use bevy::{app::AppExit, prelude::*};
 use bevy_rapier3d::prelude::{RigidBody, Velocity};
@@ -33,7 +33,7 @@ pub(super) fn install(app: &mut App) {
         .open(&path)
         .expect("benchmark CSV must be a new writable file");
     let mut writer = BufWriter::new(file);
-    writeln!(writer, "elapsed_s,frame_ms,phase,x,y,z").expect("benchmark CSV header");
+    writeln!(writer, "elapsed_s,frame_ms,phase,x,y,z,queued,chunks").expect("benchmark CSV header");
     app.insert_resource(Benchmark {
         writer,
         started: None,
@@ -153,6 +153,7 @@ fn drive(world: &mut World) {
             let quiet = *benchmark.quiet_since.get_or_insert(now);
             if now - quiet >= 10.0 {
                 benchmark.started = Some(now);
+                info!("BENCHMARK loaded_s={quiet:.1}");
             }
         }
     }
@@ -207,6 +208,13 @@ fn record(world: &mut World) {
         .next()
         .map(|t| t.translation)
         .unwrap_or_default();
+    // Loading depends on frame rate: without these, a change in load looks like
+    // a change in rendering cost.
+    let queued = world.resource::<ChunkLoadQueue>().to_load.len();
+    let chunks = world
+        .query_filtered::<(), Or<(With<BaseChunk>, With<LodChunk>)>>()
+        .iter(world)
+        .count();
     let mut benchmark = world.resource_mut::<Benchmark>();
     if phase != benchmark.last_phase {
         info!(
@@ -217,7 +225,7 @@ fn record(world: &mut World) {
     } else if ms > 0.0 {
         writeln!(
             benchmark.writer,
-            "{elapsed:.6},{ms:.6},{phase},{:.4},{:.4},{:.4}",
+            "{elapsed:.6},{ms:.6},{phase},{:.4},{:.4},{:.4},{queued},{chunks}",
             pos.x, pos.y, pos.z
         )
         .expect("benchmark CSV write");

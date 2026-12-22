@@ -1,9 +1,12 @@
 """python3 -m unittest discover scripts"""
+import pathlib
+import tempfile
 import unittest
 
-from run_benchmark import read_log, warnings_for
+from run_benchmark import read_log, summarize, warnings_for
 
 GOOD_LOG = '''\x1b[2m2026\x1b[0m \x1b[32m INFO\x1b[0m BENCHMARK scene=00ff
+ INFO BENCHMARK loaded_s=71.5
  INFO PROFILE window: pixels=100x100 scale=2 focused=false
  INFO BENCHMARK phase=idle elapsed_s=0.000
  INFO PROFILE window: pixels=2560x1440 scale=2 focused=true
@@ -16,7 +19,7 @@ GOOD_CONDITIONS = {'power': 'AC Power', 'focused_share': 1.0, 'resolutions': ['2
 class ReadLog(unittest.TestCase):
     def test_reports_conditions_of_the_measured_part_only(self):
         self.assertEqual(read_log(GOOD_LOG),
-                         {'scene': '00ff', 'resolutions': ['2560x1440'], 'focused_share': 0.5})
+                         {'scene': '00ff', 'load_s': 71.5, 'resolutions': ['2560x1440'], 'focused_share': 0.5})
 
     def test_rejects_a_coloured_error_line(self):
         with self.assertRaisesRegex(RuntimeError, '1 error'):
@@ -33,6 +36,25 @@ class Warnings(unittest.TestCase):
 
     def test_battery_is_reported(self):
         self.assertEqual(warnings_for(GOOD_CONDITIONS | {'power': 'Battery Power'}), ['running on battery'])
+
+
+class Summarize(unittest.TestCase):
+    def summary(self, phases):
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / 'run.csv'
+            path.write_text('elapsed_s,frame_ms,phase,x,y,z,queued,chunks\n' + ''.join(
+                f'0,{ms},{phase},0,0,0,{queued},100\n'
+                for phase in phases for ms, queued in [(40, 9), (10, 5), (20, 7), (10, 3)]))
+            return summarize(path)
+
+    def test_reports_backlog_and_stutter_in_time_order(self):
+        walk = self.summary(['idle', 'walk', 'turn', 'return'])['walk']
+        self.assertEqual((walk['queued_max'], walk['queued_end'], walk['over_16_7_ms_share'], walk['max_ms']),
+                         (9, 3, 0.5, 40))
+
+    def test_rejects_missing_phases(self):
+        with self.assertRaisesRegex(RuntimeError, 'incomplete'):
+            self.summary(['idle', 'walk'])
 
 
 if __name__ == '__main__':
