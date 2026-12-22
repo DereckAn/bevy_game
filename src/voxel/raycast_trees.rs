@@ -221,15 +221,20 @@ mod tests {
             .insert_resource(WorldSeed(42))
             .insert_resource(WorldKind::Normal)
             .add_systems(Update, attach_trees);
+        // Chunk que contiene el primer pino o roble de la semilla 42.
+        let n = BASE_CHUNK_SIZE as i32;
+        let tree = (0..200)
+            .flat_map(|x| (0..200).map(move |z| (x, z)))
+            .filter_map(|(x, z)| tree_in_cell(x, z, 42, WorldKind::Normal))
+            .find(|t| matches!(t.kind, TreeKind::Pine | TreeKind::Oak))
+            .expect("seed 42 has trees");
+        let chunk = IVec3::new(tree.world_x.div_euclid(n), 0, tree.world_z.div_euclid(n));
         let parent = app
             .world_mut()
-            .spawn(LodChunk::new(IVec3::ZERO, LodLevel::Medium))
+            .spawn(LodChunk::new(chunk, LodLevel::Medium))
             .id();
         app.update();
-        let children = app
-            .world()
-            .get::<Children>(parent)
-            .expect("seed 42 has trees");
+        let children = app.world().get::<Children>(parent).expect("tree proxy child");
         assert_eq!(children.len(), 1);
         let child = children[0];
         assert_eq!(
