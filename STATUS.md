@@ -6,7 +6,7 @@
 ## Resumen
 
 Juego voxel en primera persona construido con Bevy 0.17 + Rapier3D. Mapa
-finito (256×256 chunks, ~820 m de lado) generado desde una semilla, dividido en
+finito de 5 km × 15 km centrado en el origen, generado desde una semilla, dividido en
 chunks de 32³ voxels de 0.1 m. El terreno se dibuja en tres capas: chunks Real
 cerca, chunks LOD (solo superficie) a media distancia y terreno lejano trazado
 por rayos (raymarching) hasta varios kilómetros.
@@ -106,7 +106,7 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 | Sin árboles más allá de ~205 m | El bosque desaparece a media distancia (#29) |
 | Frustum culling solo cubre `BaseChunk`, no `LodChunk` | Se dibujan LODs detrás de la cámara |
 | El terreno lejano escribe su propia profundidad | La GPU no puede descartar píxeles ocultos antes de sombrear |
-| El terreno lejano llega a ~33 km aunque el mapa mide ~820 m | Trabajo de GPU desperdiciado (#28) |
+| El terreno lejano dibuja anillos de hasta ~33 km (recortados al mapa) | Más alcance del necesario para 3–4 km de vista (#28) |
 
 ---
 
@@ -116,7 +116,7 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 // src/core/constants.rs
 BASE_CHUNK_SIZE = 32        // voxels por lado de chunk
 VOXEL_SIZE = 0.1            // metros por voxel → chunk de 3.2 m
-WORLD_CHUNK_RADIUS = 128    // mapa finito de ~820 m de lado
+MAP_HALF_EXTENT_M = (2500, 7500)  // mapa de 5 km (X) × 15 km (Z), centrado
 
 // src/voxel/chunk_loading.rs
 REAL_RADIUS = 32            // chunks Real hasta aquí

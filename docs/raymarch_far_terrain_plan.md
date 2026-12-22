@@ -167,8 +167,9 @@ minus 2 cells (tested with a sharp drop at a finer neighbour).
   `chunk_lod_system.md` §4).
 - Generation async on `AsyncComputeTaskPool` (one `TerrainGenerator` per task,
   `generate_height` is `&mut self`), budgeted per frame like chunks.
-- Ignores `WORLD_CHUNK_RADIUS` (noise is infinite); revisit when the world
-  grows.
+- Stops at the map edge (#26): tiles with no column centre inside the map are
+  not created, and columns outside the map are stored as `NO_COLUMN` so rays
+  pass over them.
 
 ### 1.8 Things that must change around it
 

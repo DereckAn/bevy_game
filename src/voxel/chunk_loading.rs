@@ -4,7 +4,7 @@
 //! Incluye caché persistente en disco
 
 use crate::{
-    core::{BASE_CHUNK_SIZE, SEA_LEVEL_M, VOXEL_SIZE, WORLD_CHUNK_RADIUS, WorldSeed, WorldKind},
+    core::{BASE_CHUNK_SIZE, SEA_LEVEL_M, VOXEL_SIZE, WorldSeed, WorldKind, is_inside_map},
     physics::{Collider, RigidBody, create_terrain_collider},
     player::Player,
     voxel::{
@@ -300,8 +300,7 @@ pub fn update_chunk_load_queue(
             for cz in -max_z..=max_z {
                 let chunk_pos = IVec3::new(player_chunk.x + cx, cy, player_chunk.z + cz);
                 // Mapa finito: no generar nada fuera del límite del mundo
-                if chunk_pos.x.abs() > WORLD_CHUNK_RADIUS || chunk_pos.z.abs() > WORLD_CHUNK_RADIUS
-                {
+                if !is_inside_map(chunk_column_center(chunk_pos)) {
                     continue;
                 }
 
@@ -968,10 +967,22 @@ pub fn evict_real_to_lod_system(
     }
 }
 
+/// Centro XZ (metros) de la columna de chunks que contiene `chunk_pos`.
+fn chunk_column_center(chunk_pos: IVec3) -> Vec2 {
+    (Vec2::new(chunk_pos.x as f32, chunk_pos.z as f32) + 0.5) * BASE_CHUNK_SIZE as f32 * VOXEL_SIZE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn chunk_columns_stop_at_the_x_edge_of_the_map() {
+        // Columna 780: centro en 2497.6 m (dentro); 781: 2500.8 m (fuera).
+        let inside = |x| is_inside_map(chunk_column_center(IVec3::new(x, 0, 0)));
+        assert_eq!((inside(780), inside(781), inside(-781), inside(-782)), (true, false, true, false));
+    }
 
     /// Mundo con un cuerpo dinámico en el origen y dos chunks con collider
     /// guardado: uno junto al cuerpo y otro lejos. Devuelve (cerca, lejos).

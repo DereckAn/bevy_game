@@ -45,9 +45,9 @@ use bevy::shader::ShaderRef;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use futures_lite::future;
 
-use crate::core::{GameState, WorldKind, WorldSeed};
+use crate::core::{GameState, MAP_HALF_EXTENT_M, WorldKind, WorldSeed, is_inside_map};
 use crate::player::Player;
-use crate::voxel::raymarch::{TileHeights, MIP_COUNT, TILE_CELLS};
+use crate::voxel::raymarch::{TileHeights, MIP_COUNT, NO_COLUMN, TILE_CELLS};
 use crate::voxel::{
     real_chunk_y_range, update_frustum_culling, voxel_color, ChunkMap, ChunkMaterial, ColumnLods,
     EmptyChunk, TerrainGenerator, VoxelType, CHUNK_UNLOAD_RADIUS,
@@ -295,7 +295,7 @@ fn update_far_rings(
     }
     let FarTiles { anchors: old_anchors, desired, queue, pending, tiles } = &mut *far;
     *old_anchors = Some(anchors);
-    *desired = desired_tiles(&anchors);
+    *desired = map_tiles(&anchors);
     // Soltar una tarea la cancela.
     pending.retain(|key, _| desired.contains(key));
     // Las que nunca llegaron a mostrarse y ya no hacen falta se van sin más; las
@@ -563,6 +563,24 @@ fn desired_tiles(anchors: &[IVec2; LEVELS]) -> HashSet<TileKey> {
     tiles
 }
 
+/// `desired_tiles` sin las teselas que no tienen ninguna columna dentro del
+/// mapa. Dentro del mapa la cobertura sigue siendo exacta: cada punto está en
+/// una sola tesela del anillo completo, y esa tesela tiene columnas en el mapa.
+fn map_tiles(anchors: &[IVec2; LEVELS]) -> HashSet<TileKey> {
+    desired_tiles(anchors).into_iter().filter(tile_has_map_column).collect()
+}
+
+/// ¿Algún centro de columna de la tesela cae dentro del mapa? Los centros van
+/// de `min + cell/2` a `max − cell/2`; el mapa es más ancho que una celda, así
+/// que si ese rango solapa el mapa, algún centro cae dentro.
+fn tile_has_map_column(key: &TileKey) -> bool {
+    let half_cell = cell_m(key.level) * 0.5;
+    let min = key.idx.as_vec2() * tile_m(key.level);
+    let first = min + half_cell;
+    let last = min + tile_m(key.level) - half_cell;
+    first.cmplt(MAP_HALF_EXTENT_M).all() && last.cmpge(-MAP_HALF_EXTENT_M).all()
+}
+
 /// Qué teselas mostrar y cuáles retirar este frame. Las que cambian (entrantes:
 /// deseadas y no vivas; salientes: vivas y no deseadas) se agrupan por solape
 /// —con rejillas alineadas, una fina solo solapa con la gruesa que la contiene—
@@ -623,7 +641,12 @@ fn generate_tile(key: TileKey, seed: i32, kind: WorldKind) -> TileHeights {
     let origin = key.idx.as_vec2() * tile_m(key.level);
     let mut terrain_gen = TerrainGenerator::new(seed, kind);
     build_tile(|x, z| {
-        terrain_gen.biome_gen.generate_height(origin.x + x * cell, origin.y + z * cell) / cell
+        let world = origin + Vec2::new(x, z) * cell;
+        if is_inside_map(world) {
+            terrain_gen.biome_gen.generate_height(world.x, world.y) / cell
+        } else {
+            NO_COLUMN
+        }
     })
 }
 
@@ -637,6 +660,7 @@ fn build_tile(mut height_at: impl FnMut(f32, f32) -> f32) -> TileHeights {
     let mut tile = TileHeights::new(heights);
     let border_min = neighbour_centres()
         .map(|(x, z)| height_at(x, z))
+        .filter(|&h| h > NO_COLUMN)
         .fold(f32::INFINITY, f32::min);
     tile.lower_bottom_to(border_min);
     tile
@@ -775,9 +799,15 @@ mod tests {
     /// frame cuenta los puntos cubiertos por más de una tesela viva, o por
     /// ninguna donde tanto la configuración vieja como la nueva los cubren. Suma
     /// 1 si al final las vivas no son exactamente las deseadas.
-    fn coverage_errors_during_move(from: Vec2, to: Vec2, points: &[Vec2], batch: usize) -> usize {
-        let old = desired_tiles(&level_anchors(from));
-        let desired = desired_tiles(&level_anchors(to));
+    fn coverage_errors_during_move(
+        tiles_for: fn(&[IVec2; LEVELS]) -> HashSet<TileKey>,
+        from: Vec2,
+        to: Vec2,
+        points: &[Vec2],
+        batch: usize,
+    ) -> usize {
+        let old = tiles_for(&level_anchors(from));
+        let desired = tiles_for(&level_anchors(to));
         let mut live = old.clone();
         let mut incoming: Vec<TileKey> = desired.difference(&old).copied().collect();
         incoming.sort_by_key(|k| (k.idx.x * 7919 + k.idx.y * 104_729 + k.level as i32 * 31).rem_euclid(97));
@@ -828,14 +858,14 @@ mod tests {
     fn short_move_swaps_tiles_without_overlap_or_holes() {
         // El caso de la revisión: de x = 0 a x = 26 cambia el ancla del nivel 0.
         let points = grid_around(Vec2::ZERO, 600.0, 150);
-        assert_eq!(coverage_errors_during_move(Vec2::ZERO, Vec2::new(26.0, 0.0), &points, 3), 0);
+        assert_eq!(coverage_errors_during_move(desired_tiles, Vec2::ZERO, Vec2::new(26.0, 0.0), &points, 3), 0);
     }
 
     #[test]
     fn long_move_swaps_every_level_without_overlap_or_holes() {
         let (from, to) = (Vec2::ZERO, Vec2::new(7000.0, -3000.0));
         let points = grid_around(Vec2::ZERO, 25_000.0, 150);
-        assert_eq!(coverage_errors_during_move(from, to, &points, 40), 0);
+        assert_eq!(coverage_errors_during_move(desired_tiles, from, to, &points, 40), 0);
     }
 
     #[test]
@@ -851,6 +881,52 @@ mod tests {
         };
         let closest = old.iter().filter(|k| k.level >= 4).map(distance_to).fold(f32::INFINITY, f32::min);
         assert!(closest > 224.0, "closest unmasked tile at {closest} m");
+    }
+
+    /// Puntos de la rejilla que caen dentro del mapa.
+    fn map_points_around(center: Vec2, half: f32, steps: i32) -> Vec<Vec2> {
+        grid_around(center, half, steps).into_iter().filter(|&p| is_inside_map(p)).collect()
+    }
+
+    #[test]
+    fn ground_near_the_map_corner_is_covered_by_exactly_one_tile() {
+        let corner = Vec2::new(2_400.0, 7_400.0);
+        let tiles = map_tiles(&level_anchors(corner));
+        let uncovered = map_points_around(corner, 3_000.0, 200)
+            .into_iter()
+            .filter(|&p| tiles_containing(&tiles, p) != 1)
+            .count();
+        assert_eq!(uncovered, 0);
+    }
+
+    #[test]
+    fn far_tiles_stop_at_the_map_edge() {
+        // Sin el filtro, el anillo exterior llega a ~33 km en todas direcciones.
+        let tiles = map_tiles(&level_anchors(Vec2::new(2_400.0, 0.0)));
+        let reaches_past = |key: &TileKey| key.idx.x as f32 * tile_m(key.level) >= MAP_HALF_EXTENT_M.x;
+        assert!(!tiles.iter().any(reaches_past));
+    }
+
+    #[test]
+    fn walking_to_the_map_corner_swaps_tiles_without_overlap_or_holes() {
+        let (from, to) = (Vec2::ZERO, Vec2::new(2_450.0, -7_450.0));
+        let points = map_points_around(to, 8_000.0, 150);
+        assert_eq!(coverage_errors_during_move(map_tiles, from, to, &points, 40), 0);
+    }
+
+    #[test]
+    fn off_map_columns_do_not_lower_the_box_bottom() {
+        // Mitad −X fuera del mapa, mitad +X a altura 10: el fondo queda bajo
+        // las columnas reales (10 − margen), no en NO_COLUMN.
+        let tile = build_tile(|x, _| if x < 32.0 { NO_COLUMN } else { 10.0 });
+        assert_eq!(tile.bottom, 8.0);
+    }
+
+    #[test]
+    fn rays_pass_through_off_map_columns() {
+        let tile = build_tile(|x, _| if x < 32.0 { NO_COLUMN } else { 10.0 });
+        let hit = trace(&tile, Vec3::new(31.5, 9.0, 20.5), Vec3::NEG_X);
+        assert_eq!(hit, None);
     }
 
     #[test]
