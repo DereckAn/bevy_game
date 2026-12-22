@@ -16,3 +16,9 @@ pub fn benchmark_active() -> bool {
     #[cfg(not(feature = "benchmark"))]
     { false }
 }
+
+/// The automatic benchmark renders to a texture, without a window: the display
+/// cannot limit its frame rate.
+pub fn benchmark_offscreen() -> bool {
+    benchmark_active() && std::env::var("BEVY_BENCHMARK_OFFSCREEN").is_ok_and(|v| v == "1")
+}

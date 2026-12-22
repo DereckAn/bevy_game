@@ -9,19 +9,21 @@ from run_benchmark import read_log, run_game, summarize, warnings_for
 
 GOOD_LOG = '''\x1b[2m2026\x1b[0m \x1b[32m INFO\x1b[0m BENCHMARK scene=00ff
  INFO BENCHMARK loaded_s=71.5
+ INFO BENCHMARK display_hz=120.000
  INFO PROFILE window: pixels=100x100 scale=2 focused=false
  INFO BENCHMARK phase=idle elapsed_s=0.000
  INFO PROFILE window: pixels=2560x1440 scale=2 focused=true
  INFO PROFILE window: pixels=2560x1440 scale=2 focused=false
  INFO BENCHMARK complete
 '''
-GOOD_CONDITIONS = {'power': 'AC Power', 'focused_share': 1.0, 'resolutions': ['2560x1440'], 'compiler_ran': False}
+GOOD_CONDITIONS = {'power': 'AC Power', 'focused_share': 1.0, 'resolutions': ['2560x1440'],
+                   'display_hz': [120.0], 'compiler_ran': False}
 
 
 class ReadLog(unittest.TestCase):
     def test_reports_conditions_of_the_measured_part_only(self):
         self.assertEqual(read_log(GOOD_LOG),
-                         {'scene': '00ff', 'load_s': 71.5, 'resolutions': ['2560x1440'], 'focused_share': 0.5})
+                         {'scene': '00ff', 'load_s': 71.5, 'display_hz': [120.0], 'resolutions': ['2560x1440'], 'focused_share': 0.5})
 
     def test_rejects_a_coloured_error_line(self):
         with self.assertRaisesRegex(RuntimeError, '1 error'):
@@ -34,10 +36,18 @@ class ReadLog(unittest.TestCase):
 
 class Warnings(unittest.TestCase):
     def test_good_conditions_have_no_warnings(self):
-        self.assertEqual(warnings_for(GOOD_CONDITIONS), [])
+        self.assertEqual(warnings_for(GOOD_CONDITIONS, {'walk': {'mean_ms': 11.2}}), [])
+
+    def test_a_phase_at_the_display_interval_is_reported(self):
+        self.assertIn('limited by the display: idle',
+                      warnings_for(GOOD_CONDITIONS, {'idle': {'mean_ms': 8.40}, 'walk': {'mean_ms': 11.2}})[0])
+
+    def test_an_offscreen_run_is_never_display_limited(self):
+        offscreen = GOOD_CONDITIONS | {'focused_share': None, 'resolutions': []}
+        self.assertEqual(warnings_for(offscreen, {'idle': {'mean_ms': 8.40}}), [])
 
     def test_battery_is_reported(self):
-        self.assertEqual(warnings_for(GOOD_CONDITIONS | {'power': 'Battery Power'}), ['running on battery'])
+        self.assertEqual(warnings_for(GOOD_CONDITIONS | {'power': 'Battery Power'}, {}), ['running on battery'])
 
 
 class Summarize(unittest.TestCase):

@@ -92,7 +92,8 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 - **Archivos**: `src/ui/`, `src/core/states.rs`
 
 ### Herramientas de rendimiento
-- Benchmark automático con ruta fija: `python3 scripts/run_benchmark.py`
+- Benchmark automático con ruta fija: `python3 scripts/run_benchmark.py`;
+  con `--offscreen` para comparar versiones sin el límite de la pantalla
   (`docs/benchmark.md`).
 - Perfilado con Tracy (`--features tracy`) y aislamiento de fragment shaders
   (`docs/profiling.md`, `docs/gpu_profiling.md`).
