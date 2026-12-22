@@ -1,111 +1,135 @@
 # Estado Actual del Proyecto - Voxel Game
 
-**Fecha de última actualización**: Abril 2026
+**Fecha de última actualización**: Diciembre 2026
+**Rama activa**: `opt/raymarch-far-terrain` (se fusiona a `main` en #24)
 
 ## Resumen
 
-Juego voxel en primera persona (estilo Minecraft) construido con Bevy 0.17 + Rapier3D. El mundo es terreno procedural infinito dividido en chunks de 32³. Actualmente funcional con generación asíncrona, sistema de biomas, greedy meshing, y un sistema LOD de dos capas (chunks reales cercanos + chunks LOD distantes).
+Juego voxel en primera persona construido con Bevy 0.17 + Rapier3D. Mapa
+finito (256×256 chunks, ~820 m de lado) generado desde una semilla, dividido en
+chunks de 32³ voxels de 0.1 m. El terreno se dibuja en tres capas: chunks Real
+cerca, chunks LOD (solo superficie) a media distancia y terreno lejano trazado
+por rayos (raymarching) hasta varios kilómetros.
 
-**Rendimiento actual**: ~30-45 FPS (sin optimizaciones pendientes aplicadas)
+**Rendimiento medido** (benchmark automático, Apple M3 Max, 2560×1440):
+~21–23 ms por frame caminando (~45 FPS). El sombreado del terreno lejano cuesta
+unos 3–6 ms por frame. Detalle en `docs/benchmark.md`.
+
+## Hacia dónde va
+
+El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
+
+- **#23** Mapa online de 5×15 km con tres zonas de bioma; voxel de terreno 0.1 m.
+- **#29** Árboles grandes y naturales a toda distancia: voxeles talables cerca,
+  copias trazadas por rayos lejos.
+- **#36** Proyectiles de largo alcance que cruzan el mapa.
+- **#12** Enemigos y dificultad por progreso.
 
 ---
 
-## ✅ Sistemas Implementados y Funcionando
+## ✅ Sistemas Implementados
 
-### 1. Generación de Terreno con Biomas
-- **5 biomas**: Plains, Hills, Mountains, Valley, Plateau
-- **FastNoiseLite** para ruido procedural con transiciones suaves entre biomas
-- **Heightmap cacheado**: Se calcula una vez por columna XZ (1,089 evaluaciones) en lugar de por cada voxel (35,937), reduciendo cálculos ~33x
-- **Rayon** para asignación de tipos de voxel en paralelo
-- **Archivo**: `src/voxel/biomes.rs`, `src/voxel/dynamic_chunks.rs`
+### Generación de terreno
+- **Tipos de mundo** (`WorldKind`, elegido en el menú): Normal, Desert, Ice,
+  Mangrove, Test y Benchmark. Test y Benchmark usan semilla fija (1337).
+- **Altura por columna** con FastNoiseLite (`BiomeGenerator::generate_height`),
+  capas por profundidad (pasto/tierra/piedra) y agua bajo el nivel del mar en el
+  manglar.
+- **Archivos**: `src/voxel/biomes.rs`, `src/voxel/dynamic_chunks.rs`
 
-### 2. Chunks Asíncronos (Real Chunks)
-- **Radio de carga**: 64 chunks horizontales
-- **Radio de descarga**: 70 chunks
-- **Rango vertical**: Y=-1 hasta Y=3 (5 niveles)
-- **Generación en background**: `AsyncComputeTaskPool`, hasta 32 chunks por frame
-- **Ordenados por distancia**: Los chunks más cercanos al jugador se cargan primero
+### Chunks Real (cerca, con física)
+- Hasta `REAL_RADIUS` = 32 chunks (~102 m); se descargan pasado `REAL_KEEP` = 36.
+- Generación y mallado asíncronos (`AsyncComputeTaskPool`), hasta 16 chunks por frame.
+- Colisión solo a `PHYSICS_CHUNK_RADIUS` = 2 chunks del jugador.
+- Chunks enteramente de aire se marcan como vacíos y no se mallan.
 - **Archivo**: `src/voxel/chunk_loading.rs`
 
-### 3. Sistema LOD para Chunks Distantes
-- **Rango**: 32 a 200 chunks de distancia
-- **Tres niveles LOD**: Medium (16² grid), Low (8² grid), Minimal (4² grid)
-- **Solo superficie**: Guarda altura + tipo de voxel por columna, sin volumen completo
-- **Sin colisión física**: Mucho más barato de renderizar
-- **Conversiones Real ↔ LOD**: Con histéresis (30/36 chunks) para evitar thrashing
-- **Archivo**: `src/voxel/lod_chunks.rs`, `src/voxel/chunk_loading.rs`
+### Chunks LOD (media distancia)
+- Mallas de superficie sin colisión hasta `CHUNK_LOAD_RADIUS` = 64 chunks (~205 m).
+- Transición Real ↔ LOD por columna, sin huecos (se carga antes de descargar).
+- **Archivos**: `src/voxel/lod_chunks.rs`, `docs/chunk_lod_system.md`
 
-### 4. Greedy Meshing
-- **Reducción de triángulos**: 70-95% comparado con naive meshing
-- **Verificación cross-chunk**: Elimina caras en las costuras entre chunks
-- **Versión simple** (sin vecinos): Usada durante generación inicial y async tasks
-- **Versión completa** (con vecinos): Usada al completar la tarea async para corregir seams
+### Terreno lejano (raymarching)
+- Anillos de teselas de 64×64 columnas alrededor del jugador; celdas de 0.4 m
+  cerca que se duplican por nivel (8 niveles, hasta ~33 km).
+- El shader recorre una pirámide de alturas máximas para saltar espacio vacío.
+- Cada columna de chunk tiene un solo dueño (cerca o lejos) mediante una máscara
+  de cobertura, sin solapes ni huecos.
+- **Archivos**: `src/voxel/far_terrain.rs`, `src/voxel/far_terrain/near_coverage.rs`,
+  `src/voxel/raymarch.rs` (referencia en CPU con tests), `assets/shaders/far_terrain.wgsl`,
+  `docs/raymarch_far_terrain_plan.md`
+
+### Greedy meshing binario
+- Fusiona caras del mismo material con operaciones de bits y usa los bordes de
+  los chunks vecinos para no dibujar caras ocultas.
 - **Archivo**: `src/voxel/greedy_meshing.rs`
 
-### 5. Física y Colisiones
-- **Rapier3D**: Colisores generados desde el mesh de cada chunk real
-- **Solo chunks reales tienen colisión** — chunks LOD no tienen colider
-- **Voxel breaking**: Raycast desde cámara, re-meshea chunks afectados
-- **Archivo**: `src/physics/`, `src/voxel/destruction.rs`
+### Color y materiales
+- Un solo `ChunkMaterial` compartido: `StandardMaterial` + extensión de paleta
+  que varía el tono por voxel en el fragment shader.
+- **Archivos**: `src/voxel/palette_material.rs`, `assets/shaders/voxel_palette.wgsl`
 
-### 6. Frustum Culling
-- **Estado**: ✅ HABILITADO (en main.rs)
-- **Método**: Distancia + ángulo (FOV 110°, distancia máx 200m)
-- **Limitación conocida**: Solo aplica a `BaseChunk`. Los `LodChunk` **no son culleados** — este es un bug pendiente.
-- **Archivo**: `src/voxel/frustum_culling.rs`
+### Vegetación
+- Árboles voxel estampados en los chunks de forma determinista (varias especies,
+  roble realista incluido) y pasto denso.
+- Entre ~102 y 205 m, los árboles se dibujan como formas analíticas trazadas por
+  rayos (`raycast_trees.rs`). **Más allá de 205 m no hay árboles** (#29).
+- **Archivos**: `src/vegetation/`, `src/voxel/raycast_trees.rs`
 
-### 7. Estructuras de Datos Espaciales
-- **ChunkMap**: `HashMap<IVec3, Entity>` — lookup O(1) por posición
-- **ChunkOctree**: Búsquedas espaciales O(log n)
-- **SpatialHashGrid**: Queries de radio horizontal eficientes
-- **Archivos**: `src/voxel/octree.rs`, `src/voxel/spatial_hash.rs`
+### Cielo
+- Atmósfera física, ciclo día/noche, nubes, niebla por distancia.
+- **Archivos**: `src/sky/`
 
-### 8. UI y Game States
-- **Estados**: `MainMenu` → `InGame` → `Paused`
-- **Menú principal**: Play / Settings
-- **HUD**: Overlay de FPS y frame time (esquina superior izquierda)
-- **Archivos**: `src/ui/`, `src/core/states.rs`, `src/debug/`
+### Destrucción y física
+- Raycast desde la cámara, romper voxels según la herramienta; los cambios se
+  guardan como diffs sobre la semilla (`VoxelDiffs`).
+- Rapier3D: colisores desde la malla de cada chunk Real cercano.
+- **Archivos**: `src/voxel/destruction.rs`, `src/physics/`
 
----
+### UI y estados
+- `MainMenu` → `InGame` → `Paused`; menú de selección de mundo, HUD con
+  inventario, menú de pausa.
+- **Archivos**: `src/ui/`, `src/core/states.rs`
 
-## ⚠️ Sistemas Deshabilitados (Código Presente, No Activo)
-
-### Caché en Disco (`src/voxel/chunk_cache.rs`)
-- **Razón**: I/O síncrono hacía todo muy lento
-- **Futuro**: Necesita reescritura con I/O asíncrono en batch
-
-### LOD Downsampling (`src/voxel/downsampling.rs`)
-- **Razón**: Panic por overflow en el algoritmo de downsampling
-- **Futuro**: Corregir el bug de overflow antes de habilitar
+### Herramientas de rendimiento
+- Benchmark automático con ruta fija: `python3 scripts/run_benchmark.py`
+  (`docs/benchmark.md`).
+- Perfilado con Tracy (`--features tracy`) y aislamiento de fragment shaders
+  (`docs/profiling.md`, `docs/gpu_profiling.md`).
 
 ---
 
-## 🐛 Bugs Conocidos
+## ⚠️ Problemas Conocidos
 
-| Bug | Impacto | Prioridad |
-|-----|---------|-----------|
-| Frustum culling no cubre `LodChunk` | FPS más bajo de lo posible (GPU renderiza chunks LOD fuera de vista) | Alta |
-| Chunks LOD se generan en el main thread | Stutters al cargar chunks distantes | Alta |
-| Seams visuales al inicio | Cracks en bordes de chunks durante los primeros segundos | Baja |
-| Frustum culling con bugs en edge cases | Chunks pueden desaparecer incorrectamente | Media |
+| Problema | Impacto |
+|----------|---------|
+| Sin árboles más allá de ~205 m | El bosque desaparece a media distancia (#29) |
+| Frustum culling solo cubre `BaseChunk`, no `LodChunk` | Se dibujan LODs detrás de la cámara |
+| El terreno lejano escribe su propia profundidad | La GPU no puede descartar píxeles ocultos antes de sombrear |
+| El terreno lejano llega a ~33 km aunque el mapa mide ~820 m | Trabajo de GPU desperdiciado (#28) |
 
 ---
 
 ## 📊 Constantes de Configuración
 
 ```rust
-// src/voxel/chunk_loading.rs
-CHUNK_LOAD_RADIUS = 64          // Radio de carga de chunks reales
-CHUNK_UNLOAD_RADIUS = 70        // Radio de descarga
-MAX_CHUNKS_PER_FRAME = 32       // Chunks generados por frame (async)
-REAL_CHUNK_RADIUS = 32          // Hasta aquí: chunks con física
-LOD_TO_REAL_DISTANCE = 30       // Umbral conversión LOD → Real
-REAL_TO_LOD_DISTANCE = 36       // Umbral conversión Real → LOD (histéresis)
-MAX_LOD_RADIUS = 200            // Límite máximo de chunks LOD
-
 // src/core/constants.rs
-BASE_CHUNK_SIZE = 32            // Tamaño de chunk en voxels
-VOXEL_SIZE = 0.1                // Tamaño de voxel en metros (10cm)
+BASE_CHUNK_SIZE = 32        // voxels por lado de chunk
+VOXEL_SIZE = 0.1            // metros por voxel → chunk de 3.2 m
+WORLD_CHUNK_RADIUS = 128    // mapa finito de ~820 m de lado
+
+// src/voxel/chunk_loading.rs
+REAL_RADIUS = 32            // chunks Real hasta aquí
+REAL_KEEP = 36              // histéresis de descarga Real → LOD
+CHUNK_LOAD_RADIUS = 64      // borde de los LOD
+CHUNK_UNLOAD_RADIUS = 70
+MAX_CHUNKS_PER_FRAME = 16
+PHYSICS_CHUNK_RADIUS = 2    // colisores solo cerca del jugador
+
+// src/voxel/far_terrain.rs
+LEVEL0_CELL_M = 0.4         // celda más fina del terreno lejano
+LEVELS = 8                  // niveles de anillo
+RING_RADIUS = 10            // teselas por lado de cada anillo
 ```
 
 ---
@@ -115,10 +139,16 @@ VOXEL_SIZE = 0.1                // Tamaño de voxel en metros (10cm)
 | Tecla | Acción |
 |-------|--------|
 | WASD | Movimiento |
-| Espacio | Saltar |
+| Espacio | Saltar / nadar hacia arriba |
+| Shift izquierdo | Nadar hacia abajo |
 | Mouse | Mirar alrededor |
-| Click Izquierdo (hold) | Romper voxel |
-| ESC | Salir |
+| Click izquierdo (mantener) | Romper voxel |
+| 1–4 | Cambiar herramienta |
+| Tab (mantener) | Inventario |
+| ESC | Pausa |
+| F3 / F4 / F5 | Debug: sombras / teselas LOD / atmósfera, bloom y nubes |
+| F6 | Debug: teñir el terreno lejano por nivel |
+| F8 | Grabar perfil (con `--features tracy`) |
 
 ---
 
@@ -126,26 +156,25 @@ VOXEL_SIZE = 0.1                // Tamaño de voxel en metros (10cm)
 
 ```
 src/
-├── main.rs                        # Inicialización, registro de sistemas
-├── core/
-│   ├── constants.rs               # BASE_CHUNK_SIZE, VOXEL_SIZE, etc.
-│   └── states.rs                  # GameState enum
+├── main.rs                  # Inicialización, registro de sistemas
+├── core/                    # Constantes, estados, recursos (semilla, tipo de mundo)
 ├── voxel/
-│   ├── dynamic_chunks.rs          # BaseChunk, generate_terrain()
-│   ├── biomes.rs                  # BiomeGenerator, TerrainGenerator
-│   ├── chunk_loading.rs           # Carga/descarga async, sistema LOD
-│   ├── greedy_meshing.rs          # Algoritmo de meshing optimizado
-│   ├── lod_chunks.rs              # LodChunk, mesh_lod_chunk()
-│   ├── lod_system.rs              # Sistema de actualización LOD
-│   ├── frustum_culling.rs         # Culling por distancia y ángulo
-│   ├── destruction.rs             # Raycast + voxel breaking
-│   ├── octree.rs                  # ChunkOctree para búsquedas espaciales
-│   ├── spatial_hash.rs            # SpatialHashGrid
-│   ├── voxel_types.rs             # VoxelType enum (Air, Dirt, Stone, etc.)
-│   ├── chunk_cache.rs             # Caché en disco (DESHABILITADO)
-│   └── downsampling.rs            # Downsampling LOD (DESHABILITADO)
-├── player/                        # Controlador primera persona, cámara
-├── physics/                       # Integración Rapier3D
-├── ui/                            # Menú principal, HUD
-└── debug/                         # Overlay de FPS/frame time
+│   ├── biomes.rs            # BiomeGenerator, TerrainGenerator
+│   ├── dynamic_chunks.rs    # BaseChunk, generate_terrain()
+│   ├── chunk_loading.rs     # Carga/descarga async, transición Real ↔ LOD
+│   ├── greedy_meshing.rs    # Mallado binario con bordes de vecinos
+│   ├── lod_chunks.rs        # LodChunk y su malla
+│   ├── far_terrain.rs       # Terreno lejano por raymarching
+│   ├── far_terrain/near_coverage.rs  # Dueño de cada columna (cerca/lejos)
+│   ├── raymarch.rs          # Referencia en CPU del trazado + tests
+│   ├── raycast_trees.rs     # Árboles analíticos a media distancia
+│   ├── destruction.rs       # Raycast + romper voxels
+│   ├── frustum_culling.rs   # Culling por distancia y ángulo
+│   └── voxel_types.rs       # VoxelType
+├── vegetation/              # Árboles y pasto
+├── sky/                     # Atmósfera, día/noche, nubes
+├── player/                  # Controlador, cámara, nado
+├── physics/                 # Integración Rapier3D
+├── ui/                      # Menú, HUD, pausa
+└── debug/                   # FPS, benchmark, perfilado
 ```

@@ -173,11 +173,5 @@ want to go further:
   36), so oscillating there tears down and regenerates the (tall) Ice columns
   repeatedly. Widening `REAL_KEEP` reduces this at the cost of keeping more Real
   chunks; a delayed-unload "reprieve" would be the fuller fix.
-- **`SpatialHashGrid` is query-less** — maintained but never read since the refactor
-  removed its unload query. Removable for a small win.
 - **`retire` scans all LODs every frame** — bounded (mostly cheap distance checks),
   but grows with view distance; the reverted `pending`-set approach targeted this.
-
-> Note: `world_limits.md` predates this refactor (it still says "LOD radius up to
-> 200 chunks" and describes a `convert_*` transition); this file supersedes it for
-> the chunk/LOD lifecycle.

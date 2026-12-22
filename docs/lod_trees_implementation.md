@@ -26,7 +26,7 @@ as cheap **impostors** (a few triangles each), placed by the *same* deterministi
 `tree_in_cell` so they line up exactly with the detailed voxel trees when a chunk
 converts LOD → Real (no popping/shifting).
 
-This builds on the voxel trees in `docs/trees_implementation.md`.
+This builds on the voxel trees in `src/vegetation/trees/`.
 
 ---
 

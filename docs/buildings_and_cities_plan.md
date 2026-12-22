@@ -41,7 +41,7 @@ detail, and the code spends its time on variety.
 - Add medieval VoxelTypes: Cobblestone, StoneBrick, Plaster, DarkTimber, Planks, RoofTile, Thatch,
   Glass, Iron, Straw, Gravel(road), Mossy stone… Each one means touching the enum, `from_u8`, `properties`,
   `palette_of`, the WGSL `SPREADS` array and its clamp, and `VOXEL_TYPE_COUNT`
-  (see the checklist in `voxel_types.rs` and `docs/palette_system_plan.md`).
+  (see the checklist in `voxel_types.rs` and `src/voxel/palette.rs`).
 - Reserve a range of **semantic indices** (for example 200–215): `WALL_PRIMARY`, `WALL_SECONDARY`, `TRIM`,
   `ROOF`, `FRAME`, `FLOOR`, `ACCENT`. Templates paint with these, and the assembler maps them to real
   materials per `MaterialStyle`. The same house can come out in stone, plaster or timber.
