@@ -22,35 +22,38 @@ Dev profile uses opt-level=1 for fast compilation; dependencies compile at opt-l
 
 ### Voxel System (`src/voxel/` — bulk of the codebase)
 
-**Chunk model**: 32x32x32 voxels per `BaseChunk`, heap-allocated (`Box<[VoxelType]>`). VoxelType is `#[repr(u8)]` for memory efficiency (Air, Dirt, Stone, Wood, Metal, Grass, Sand). Constants in `src/core/constants.rs`.
+**Chunk model**: 32x32x32 voxels of 0.1 m per `BaseChunk` (3.2 m), heap-allocated. VoxelType is `#[repr(u8)]` (terrain, vegetation and water materials). Constants in `src/core/constants.rs`. The map is finite: `WORLD_CHUNK_RADIUS = 128` (~820 m per side).
 
 **Terrain generation pipeline** (async, parallelized with Rayon):
-1. `biomes.rs` — BiomeGenerator selects biome via 2D FastNoiseLite noise (Plains, Hills, Mountains, Valley, Plateau)
-2. `dynamic_chunks.rs` — TerrainGenerator creates 3D density field, converts to voxel types by height
-3. `greedy_meshing.rs` — Combines adjacent same-material faces into larger quads (70-95% triangle reduction)
-4. `chunk_loading.rs` — Async chunk loading/unloading around player (AsyncComputeTaskPool, 32 chunks/frame max)
+1. `biomes.rs` — `BiomeGenerator::generate_height(x, z)`: one height per column from FastNoiseLite; relief depends on `WorldKind` (Normal, Desert, Ice, Mangrove, Test, Benchmark), chosen in the menu
+2. `dynamic_chunks.rs` — fills voxels by depth below that height, then stamps trees and grass deterministically
+3. `greedy_meshing.rs` — binary greedy meshing with neighbour borders, so faces between chunks are hidden
+4. `chunk_loading.rs` — async loading around the player: Real chunks (collision, digging) to `REAL_RADIUS`, surface-only LOD chunks to `CHUNK_LOAD_RADIUS`, gapless Real ↔ LOD swap per column
 
-**Key resources**: `ChunkMap` (HashMap<IVec3, Entity>), `ChunkOctree`, `SpatialHashGrid`.
+**Far terrain** (`far_terrain.rs`, `far_terrain/near_coverage.rs`, `raymarch.rs`, `assets/shaders/far_terrain.wgsl`): heightfield tiles raymarched in rings out to ~33 km. A coverage mask gives each chunk column exactly one owner (near meshes or far raymarch). `raymarch.rs` is the CPU reference of the shader, used only by tests.
+
+**Key resources**: `ChunkMap` (HashMap<IVec3, Entity>), `ColumnLods`, `ChunkLoadQueue`, `VoxelDiffs` (player edits on top of the seed), `ChunkMaterials` (one shared terrain material plus water).
 
 **Destruction**: `destruction.rs` raycasts from camera, breaks voxels based on tool effectiveness, re-meshes dirty chunks.
 
 ### Removed Systems
 
-The disk cache (`chunk_cache.rs`) and LOD downsampling (`downsampling.rs`) were deleted as dead code (see git history). Frustum culling (`frustum_culling.rs`) is active and registered in `main.rs`.
+The disk cache, LOD downsampling, `ChunkOctree`, `SpatialHashGrid` and the per-distance `ChunkLOD` material swap were deleted as dead code (see git history). Frustum culling (`frustum_culling.rs`) is active but only covers `BaseChunk`.
 
 Remaining unused items are annotated with `#[allow(dead_code)]` plus a one-line rationale — they are placeholders for planned features (tool durability/types, voxel material properties, game settings, extra menu actions), not accidental dead code.
 
 ### Performance Context
 
-Current: ~30-45 FPS. Main bottleneck is vertical chunk generation (5 Y-levels per XZ position). See `STATUS.md` for current issues and `docs/optimization_roadmap.md` for the optimization plan.
+Measured with the automatic benchmark (`python3 scripts/run_benchmark.py`, see `docs/benchmark.md`): about 21–23 ms per frame walking at 2560×1440 on an M3 Max. Far-terrain shading costs about 3–6 ms of that. Measure before and after any optimization; one run is not enough (see the ABBA comparison in `docs/benchmark.md`).
 
 ## Project Documentation
 
-- `STATUS.md` — Current project state, known bugs, next priorities
-- `docs/optimization_roadmap.md` — Performance optimization phases
-- `docs/code_review_and_roadmap.md` — Code review findings and roadmap
-- `docs/world_limits.md` — World size/coordinate limits
-- `plan.md` — Working plan
+- `STATUS.md` — Current project state and known issues
+- GitHub Project board **bevy_game** (#14) — the plan and priorities (epics #23 map, #29 trees)
+- `docs/world_limits.md` — World size, load radii, planned 5×15 km map
+- `docs/chunk_lod_system.md` — Real/LOD streaming and transitions
+- `docs/raymarch_far_terrain_plan.md` — Far-terrain raymarching design
+- `docs/benchmark.md`, `docs/profiling.md`, `docs/gpu_profiling.md` — Measuring performance
 
 
 

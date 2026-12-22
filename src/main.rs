@@ -24,16 +24,17 @@ use ui::UIPlugin;
 use bevy::prelude::*;
 use core::{GameSettings, WorldSeed, WorldKind}; // Importa recursos globales desde nuestro módulo core
 use debug::DebugPlugin;
-use physics::{PhysicsPlugin, RigidBody}; // Importa componentes de física
+use physics::PhysicsPlugin;
 use player::PlayerPlugin; // Importa PlayerPlugin desde nuestro módulo player
 use sky::SkyPlugin; // Importa SkyPlugin (atmósfera, día/noche, nubes)
 use voxel::{
-    BaseChunk, ChunkLOD, ChunkLoadQueue, ChunkMap, ChunkMaterials, ColumnLods, SpatialHashGrid,
-    WaterMesh, build_chunk_collider, complete_chunk_generation_system, evict_real_to_lod_system,
+    BaseChunk, ChunkCollider, ChunkLoadQueue, ChunkMap, ChunkMaterials, ColumnLods,
+    WaterMesh, build_chunk_collider, complete_chunk_generation_system, complete_chunk_mesh_system,
+    evict_real_to_lod_system,
     greedy_mesh_basechunk_simple, greedy_mesh_basechunk_water_simple, load_chunks_system,
     remesh_dirty_chunks_system, retire_covered_lods_system, start_voxel_breaking_system,
-    teardown_world, unload_chunks_system, update_chunk_load_queue, update_chunk_lod_system,
-    update_frustum_culling, update_voxel_breaking_system, TerrainGenerator, VoxelDiffs,
+    teardown_world, unload_chunks_system, update_chunk_load_queue,
+    update_chunk_colliders_system, update_frustum_culling, update_voxel_breaking_system, TerrainGenerator, VoxelDiffs,
 };
 
 use crate::core::GameState;
@@ -50,6 +51,9 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Voxel game".to_string(),
+                // Sin vsync al perfilar: con el tope de refresco los cambios de coste GPU no se ven en los FPS
+                #[cfg(feature = "tracy")]
+                present_mode: bevy::window::PresentMode::AutoNoVsync,
                 ..default()
             }),
             // El cursor arranca visible (estamos en MainMenu); el estado
@@ -57,20 +61,22 @@ fn main() {
             ..default()
         })) // Añade plugins básicos (ventana, input, render, etc.)
         .add_plugins(MaterialPlugin::<crate::voxel::ChunkMaterial>::default()) // Material de chunks con paleta
+        .add_systems(Startup, crate::voxel::load_palette_library) // WGSL compartido por los shaders de terreno
         .add_plugins(PhysicsPlugin) // Añade nuestro plugin de física (Rapier)
         .add_plugins(UIPlugin) // Anade el plugin de ui 
         .add_plugins(PlayerPlugin) // Añade nuestro plugin del jugador (movimiento, cámara)
         .add_plugins(SkyPlugin) // Añade el cielo (atmósfera, ciclo día/noche, nubes)
+        .add_plugins(voxel::far_terrain::FarTerrainPlugin) // Terreno lejano trazado por rayos (prototipo)
+        .add_plugins(voxel::raycast_trees::RaycastTreesPlugin)
         .add_plugins(DebugPlugin) // Añade herramientas de debug y profiling
         .insert_resource(GameSettings::new()) // Inserta recurso global GameSettings en el mundo
         .insert_resource(WorldSeed::random()) // Semilla aleatoria: mapa distinto cada arranque
         .insert_resource(WorldKind::default()) // Mundo por defecto: Normal (lo fija el menú)
         .insert_resource(ChunkMap {
-            chunks: HashMap::new(),
+            chunks: default(),
         })
         .insert_resource(ChunkLoadQueue::default())
         .insert_resource(ColumnLods::default())
-        .insert_resource(SpatialHashGrid::default())
         .init_resource::<VoxelDiffs>()
         .init_resource::<ChunkMaterials>()
         // El terreno se genera solo al empezar partida, no al reanudar desde pausa
@@ -89,15 +95,16 @@ fn main() {
                 start_voxel_breaking_system,
                 update_voxel_breaking_system,
                 remesh_dirty_chunks_system,
-                update_chunk_lod_system,
                 // Sistemas de carga dinámica de chunks (async)
                 update_chunk_load_queue,
                 load_chunks_system,
                 complete_chunk_generation_system,
+                complete_chunk_mesh_system,
                 unload_chunks_system,
                 // Transiciones Real ↔ LOD por columna, sin huecos (load-before-unload)
                 retire_covered_lods_system,
                 evict_real_to_lod_system,
+                update_chunk_colliders_system,
                 // Optimización: Frustum culling
                 update_frustum_culling,
             )
@@ -164,7 +171,7 @@ fn setup(
 
         // El collider sale de la capa COLISIONABLE, NO del mesh de render (que
         // incluye follaje y agua, atravesables). `None` = chunk sin geometría
-        // sólida; se spawnea igual, solo sin cuerpo rígido.
+        // sólida; se spawnea igual, solo sin collider.
         let collider = build_chunk_collider(&base_chunk);
 
         // Agua translúcida: entidad hija, sin collider (se atraviesa y se nada).
@@ -176,14 +183,13 @@ fn setup(
 
         let mut ec = commands.spawn((
             Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(chunk_materials.real_handle(ChunkLOD::Ultra)),
+            MeshMaterial3d(chunk_materials.chunk_handle()),
             Transform::default(),
             base_chunk,
-            ChunkLOD::Ultra,
         ));
 
         if let Some(collider) = collider {
-            ec.insert((RigidBody::Fixed, collider));
+            ec.insert(ChunkCollider(collider));
         }
         if let Some(water_mesh) = water_mesh {
             ec.with_child((

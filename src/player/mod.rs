@@ -45,11 +45,11 @@ impl Plugin for PlayerPlugin {
             .add_systems(
                 Update,
                 (
-                    player_look,
-                    player_movement,
+                    player_look.run_if(|| !crate::core::benchmark_active()),
+                    player_movement.run_if(|| !crate::core::benchmark_active()),
                     // Nado: corre después de `player_movement` para amortiguar la
                     // velocidad que este fijó y controlar la vertical bajo el agua.
-                    water_physics.after(player_movement),
+                    water_physics.after(player_movement).run_if(|| !crate::core::benchmark_active()),
                     cursor_grab_on_click,
                     switch_tool,
                     highlight_aimed_voxel,

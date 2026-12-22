@@ -3,7 +3,7 @@
 //! Premite al jugador romper voxels usando herramientas.
 
 use super::{
-    chunk_loading::{build_chunk_collider, ChunkMaterials, WaterMesh},
+    chunk_loading::{build_chunk_collider, ChunkCollider, ChunkMeshTask},
     greedy_meshing::{greedy_mesh_basechunk, greedy_mesh_basechunk_water},
     tools::{Tool, ToolType},
     BaseChunk, VoxelType, VOXEL_TYPE_COUNT,
@@ -38,13 +38,21 @@ pub struct VoxelBreaking {
 
 #[derive(Resource)]
 pub struct ChunkMap {
-    pub chunks: HashMap<IVec3, Entity>,
+    pub chunks: super::membership::MembershipMap<IVec3>,
 }
 
 /// Marca un chunk cuyo mesh/collider quedó obsoleto tras romper voxels.
 /// `remesh_dirty_chunks_system` lo regenera con presupuesto de tiempo.
 #[derive(Component)]
 pub struct DirtyChunk;
+
+/// Keep the live mesh until its replacement has been prepared by the renderer.
+/// A newer dig replaces this component, making any older acknowledgement stale.
+#[derive(Component)]
+pub(crate) struct PendingChunkMesh {
+    pub mesh: Handle<Mesh>,
+    pub water: Option<Handle<Mesh>>,
+}
 
 /// Vocels modificados por el jugador, agrupados por chunk
 ///
@@ -498,16 +506,16 @@ const DIRTY_REMESH_BUDGET_MS: u64 = 4;
 pub fn remesh_dirty_chunks_system(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    chunk_materials: Res<ChunkMaterials>,
-    dirty: Query<(Entity, Option<&Children>), With<DirtyChunk>>,
+    // Sin `ChunkMeshTask`: si el mesh inicial sigue en vuelo, al llegar pisaría
+    // este remallado con datos viejos. El chunk espera sucio hasta que llegue.
+    dirty: Query<Entity, (With<DirtyChunk>, Without<ChunkMeshTask>)>,
     chunks: Query<&BaseChunk>,
-    water_children: Query<(), With<WaterMesh>>,
     chunk_map: Res<ChunkMap>,
-    mut mesh_query: Query<&mut Mesh3d>,
+    mesh_query: Query<&Mesh3d>,
 ) {
     let start = std::time::Instant::now();
 
-    for (entity, children) in dirty.iter() {
+    for entity in dirty.iter() {
         if start.elapsed() >= std::time::Duration::from_millis(DIRTY_REMESH_BUDGET_MS) {
             break; // El resto conserva DirtyChunk y se remalla en frames siguientes
         }
@@ -523,40 +531,78 @@ pub fn remesh_dirty_chunks_system(
 
         // El collider sale de la capa COLISIONABLE, NO del mesh de render: este
         // incluye follaje y (en el manglar) agua, que deben poder atravesarse.
+        // `update_chunk_colliders_system` lleva el cambio a Rapier si el chunk
+        // está activo.
         match build_chunk_collider(chunk) {
             Some(collider) => {
-                commands.entity(entity).insert(collider);
+                commands.entity(entity).insert(ChunkCollider(collider));
             }
             None => {
-                commands.entity(entity).remove::<Collider>();
+                commands
+                    .entity(entity)
+                    .remove::<(ChunkCollider, Collider)>();
             }
         }
 
-        if let Ok(mut mesh3d) = mesh_query.get_mut(entity) {
-            *mesh3d = Mesh3d(meshes.add(new_mesh));
-        }
-
-        // El agua translúcida vive en una entidad hija; romper un voxel bajo el
-        // nivel del mar cambia su superficie, así que se reconstruye desde cero
-        // (la destrucción es esporádica: despawn + respawn es más simple que
-        // distinguir "sigue habiendo agua" de "ahora hay más").
-        for &child in children.into_iter().flatten() {
-            if water_children.contains(child) {
-                commands.entity(child).despawn();
-            }
-        }
-        if chunk.has_water() {
-            let water_mesh = greedy_mesh_basechunk_water(chunk, &chunk_map, &chunks);
-            if water_mesh.count_vertices() > 0 {
-                commands.entity(entity).with_child((
-                    WaterMesh,
-                    Mesh3d(meshes.add(water_mesh)),
-                    MeshMaterial3d(chunk_materials.water_handle()),
-                    Transform::default(),
-                ));
-            }
+        if mesh_query.contains(entity) {
+            let water = if chunk.has_water() {
+                let mesh = greedy_mesh_basechunk_water(chunk, &chunk_map, &chunks);
+                (mesh.count_vertices() > 0).then(|| meshes.add(mesh))
+            } else {
+                None
+            };
+            commands.entity(entity).insert(PendingChunkMesh {
+                mesh: meshes.add(new_mesh),
+                water,
+            });
         }
 
         commands.entity(entity).remove::<DirtyChunk>();
+    }
+}
+
+#[cfg(test)]
+mod remesh_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    #[test]
+    fn removing_last_voxel_stages_empty_mesh_and_keeps_live_handle() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.insert_resource(ChunkMap { chunks: default() });
+        let mut chunk = BaseChunk {
+            position: IVec3::ZERO,
+            voxel_types: Box::new(
+                [[[VoxelType::Air; BASE_CHUNK_SIZE]; BASE_CHUNK_SIZE]; BASE_CHUNK_SIZE],
+            ),
+        };
+        chunk.voxel_types[1][1][1] = VoxelType::Stone;
+        let mesh = crate::voxel::greedy_mesh_basechunk_simple(&chunk);
+        let old = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        chunk.voxel_types[1][1][1] = VoxelType::Air;
+        let entity = world.spawn((chunk, DirtyChunk, Mesh3d(old.clone()))).id();
+        world
+            .resource_mut::<ChunkMap>()
+            .chunks
+            .insert(IVec3::ZERO, entity);
+        world.run_system_once(remesh_dirty_chunks_system).unwrap();
+        assert_eq!(world.get::<Mesh3d>(entity).unwrap().id(), old.id());
+        assert!(world.get::<DirtyChunk>(entity).is_none());
+        let staged = world.get::<PendingChunkMesh>(entity).unwrap();
+        let meshes = world.resource::<Assets<Mesh>>();
+        assert_eq!(meshes.get(&staged.mesh).unwrap().count_vertices(), 0);
+        assert!(meshes.get(&old).unwrap().count_vertices() > 0);
+        // Empty replacement still has the exact layout needed by the live pipeline.
+        let mut layouts = bevy::mesh::MeshVertexBufferLayouts::default();
+        assert_eq!(
+            meshes
+                .get(&old)
+                .unwrap()
+                .get_mesh_vertex_buffer_layout(&mut layouts),
+            meshes
+                .get(&staged.mesh)
+                .unwrap()
+                .get_mesh_vertex_buffer_layout(&mut layouts)
+        );
     }
 }

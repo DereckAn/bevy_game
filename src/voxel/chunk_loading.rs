@@ -8,15 +8,16 @@ use crate::{
     physics::{Collider, RigidBody, create_terrain_collider},
     player::Player,
     voxel::{
-        BaseChunk, ChunkLOD, ChunkMap, ChunkMaterial, LodChunk, LodLevel, PaletteExtension,
-        SpatialHashGrid, TerrainGenerator, VoxelDiffs, mesh_lod_chunk,
+        BaseChunk, ChunkMap, ChunkMaterial, LodChunk, LodLevel, MeshLayer,
+        NeighborBorders, PaletteExtension, TerrainGenerator, VoxelDiffs,
+        greedy_mesh_with_borders, mesh_lod_chunk,
     },
 };
 use bevy::{
     prelude::*, tasks::{AsyncComputeTaskPool, Task},
 };
 use futures_lite::future;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 
 /// Radio de carga de chunks (en chunks, no metros)
 /// Aumentado para incluir chunks LOD distantes
@@ -91,10 +92,8 @@ impl ChunkType {
 /// `cull_mode`, así el GPU descarta las caras traseras (≈mitad de fragmentos).
 #[derive(Resource)]
 pub struct ChunkMaterials {
-    /// Por nivel de `ChunkLOD` (chunks reales): Ultra, High, Medium, Low, Minimal
-    real: [Handle<ChunkMaterial>; 5],
-    /// Por nivel de `LodLevel` (chunks LOD): Medium, Low, Minimal
-    lod: [Handle<StandardMaterial>; 3],
+    /// Terreno (chunks Real y LOD): uno solo para todos, así se agrupan.
+    chunk: Handle<ChunkMaterial>,
     /// Agua: material translúcido compartido (turquesa, `AlphaMode::Blend`).
     water: Handle<StandardMaterial>,
 }
@@ -102,37 +101,17 @@ pub struct ChunkMaterials {
 impl FromWorld for ChunkMaterials {
     fn from_world(world: &mut World) -> Self {
         // Base blanca: el color real del suelo viene de los vertex colors; la
-        // extensión de paleta aplica la variación de tono por voxel. 5 handles
-        // iguales para que `real_handle` siga indexando por ChunkLOD aunque
-        // `update_chunk_lod_system` los intercambie.
-        let real = {
-            let mut materials = world.resource_mut::<Assets<ChunkMaterial>>();
-            [(); 5].map(|_| {
-                materials.add(ChunkMaterial {
-                    base: StandardMaterial {
-                        base_color: Color::WHITE,
-                        ..default()
-                    },
-                    extension: PaletteExtension::default(),
-                })
-            })
-        };
-
-        // Colores de debug por nivel LOD (naranja → rojo según distancia)
-        let lod = {
-            let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-            [
-                Color::srgb(1.0, 0.6, 0.0), // Medium (32-64 chunks)
-                Color::srgb(1.0, 0.3, 0.0), // Low (64-128)
-                Color::srgb(0.8, 0.0, 0.0), // Minimal (128+)
-            ]
-            .map(|color| {
-                materials.add(StandardMaterial {
-                    base_color: color,
+        // extensión de paleta aplica la variación de tono por voxel.
+        let chunk = world
+            .resource_mut::<Assets<ChunkMaterial>>()
+            .add(ChunkMaterial {
+                base: StandardMaterial {
+                    base_color: Color::WHITE,
                     ..default()
-                })
-            })
-        };
+                },
+                extension: PaletteExtension::default(),
+            });
+
 
         // Material del agua: turquesa translúcido. El color/alpha viven aquí (los
         // vertex colors del agua son blancos). `cull_mode: None` para ver la
@@ -160,20 +139,13 @@ impl FromWorld for ChunkMaterials {
             })
         };
 
-        Self { real, lod, water }
+        Self { chunk, water }
     }
 }
 
 impl ChunkMaterials {
-    pub fn real_handle(&self, lod: ChunkLOD) -> Handle<ChunkMaterial> {
-        let idx = match lod {
-            ChunkLOD::Ultra => 0,
-            ChunkLOD::High => 1,
-            ChunkLOD::Medium => 2,
-            ChunkLOD::Low => 3,
-            ChunkLOD::Minimal => 4,
-        };
-        self.real[idx].clone()
+    pub fn chunk_handle(&self) -> Handle<ChunkMaterial> {
+        self.chunk.clone()
     }
 
     /// Handle del material de agua translúcido (compartido por todos los chunks).
@@ -181,6 +153,17 @@ impl ChunkMaterials {
         self.water.clone()
     }
 }
+
+/// Radio (en chunks, métrica de Chebyshev) alrededor de cada cuerpo dinámico en
+/// el que los chunks tienen collider activo en Rapier.
+const PHYSICS_CHUNK_RADIUS: i32 = 2;
+
+/// Collider de un chunk, guardado fuera de Rapier. Solo los chunks cerca de un
+/// cuerpo dinámico reciben un `Collider` real (ver `update_chunk_colliders_system`):
+/// con miles de colliders, la broad phase de Rapier pagaba cada frame por pares
+/// chunk-chunk que nunca colisionan.
+#[derive(Component)]
+pub struct ChunkCollider(pub Collider);
 
 /// Marca la entidad HIJA que lleva la malla translúcida de agua de un chunk.
 /// Permite volver a encontrarla para reconstruirla cuando el chunk se remalla
@@ -207,7 +190,7 @@ pub struct ChunkLoadQueue {
 /// → transiciones sin huecos en ninguna dirección.
 #[derive(Resource, Default)]
 pub struct ColumnLods {
-    pub columns: HashMap<IVec2, Entity>,
+    pub columns: super::membership::MembershipMap<IVec2>,
 }
 
 /// Marcador para posiciones de chunk que son enteramente aire (por encima del
@@ -228,6 +211,11 @@ pub struct ChunkGenerationTask {
     pub chunk_pos: IVec3,
 }
 
+/// Mallado de render (opaco + agua opcional) corriendo en un hilo de fondo. El
+/// chunk ya tiene `BaseChunk` y collider; le falta el `Mesh3d`.
+#[derive(Component)]
+pub struct ChunkMeshTask(Task<(Mesh, Option<Mesh>)>);
+
 /// Destruye el mundo y reinicia los recursos de chunks.
 ///
 /// Se ejecuta al volver al menú principal (desde InGame o Paused) para que una
@@ -235,7 +223,6 @@ pub struct ChunkGenerationTask {
 pub fn teardown_world(
     mut commands: Commands,
     mut chunk_map: ResMut<ChunkMap>,
-    mut spatial_hash: ResMut<SpatialHashGrid>,
     mut load_queue: ResMut<ChunkLoadQueue>,
     mut column_lods: ResMut<ColumnLods>,
     chunks: Query<
@@ -261,7 +248,6 @@ pub fn teardown_world(
 
     chunk_map.chunks.clear();
     voxel_diffs.chunks.clear();
-    spatial_hash.clear();
     column_lods.columns.clear(); // las entidades LOD ya se despawnearon vía `chunks`
     *load_queue = ChunkLoadQueue::default();
 }
@@ -288,19 +274,7 @@ pub fn update_chunk_load_queue(
 
     load_queue.last_player_chunk = player_chunk;
 
-    // Rango vertical: -1 hasta +4 chunks (mejor rendimiento). El desierto tiene
-    // dunas más altas (~19.5 m), así que sube el techo para no recortarlas plano.
-    let y_min = -1;
-    let y_max = match *world_kind {
-        WorldKind::Desert => 6,
-        WorldKind::Normal => 4,
-        // Montañas heladas muy altas (~60 m): sube el techo para no recortar picos.
-        WorldKind::Ice => 20,
-        // Manglar: los islotes son bajos (~2.5 m) pero los robles realistas de la
-        // tierra seca llegan a ~10 m, así que su copa cae en el chunk y=4. Con
-        // techo 3 saldrían decapitados en plano a y=127 voxels.
-        WorldKind::Mangrove => 4,
-    };
+    let y_range = real_chunk_y_range(*world_kind);
 
     // OPTIMIZACIÓN: Generar el círculo y encolar lo que falta en UNA sola pasada.
     // El triple bucle visita cada (cx,cy,cz) exactamente una vez, así que no hay
@@ -309,7 +283,7 @@ pub fn update_chunk_load_queue(
     let radius_sq = CHUNK_LOAD_RADIUS * CHUNK_LOAD_RADIUS;
     let mut to_load_vec: Vec<(IVec3, ChunkType)> = Vec::new();
 
-    for cy in y_min..=y_max {
+    for cy in y_range {
         // Usar simetría del círculo para reducir cálculos
         for cx in -CHUNK_LOAD_RADIUS..=CHUNK_LOAD_RADIUS {
             // Calcular el rango Z válido para este X (usando la ecuación del círculo)
@@ -377,7 +351,6 @@ pub fn update_chunk_load_queue(
 pub fn load_chunks_system(
     mut commands: Commands,
     mut chunk_map: ResMut<ChunkMap>,
-    mut spatial_hash: ResMut<SpatialHashGrid>,
     mut load_queue: ResMut<ChunkLoadQueue>,
     mut column_lods: ResMut<ColumnLods>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -408,7 +381,6 @@ pub fn load_chunks_system(
                     // Crear entidad placeholder y marcarla como "en generación"
                     let chunk_entity = commands.spawn_empty().id();
                     chunk_map.chunks.insert(chunk_pos, chunk_entity);
-                    spatial_hash.insert(chunk_pos);
 
                     // Saltar chunks enteramente por encima del terreno: son puro
                     // aire, sin geometría ni colisión. Se marcan con EmptyChunk
@@ -437,10 +409,11 @@ pub fn load_chunks_system(
                     let chunk_diffs = voxel_diffs.chunks.get(&chunk_pos).cloned();
 
                     let task = thread_pool.spawn(async move {
-                        // El mallado de RENDER (con vecinos) se hace en
+                        // El mallado de RENDER (con vecinos) se lanza desde
                         // complete_chunk_generation_system. Aquí, en el hilo de fondo,
                         // construimos el COLLIDER con un mesh simple solo-colisionable
                         // (sin vecinos) → saca el trabajo caro del hilo principal.
+                        let _span = info_span!("chunk_generate").entered();
                         let mut base_chunk = BaseChunk::new(chunk_pos, seed, kind);
 
                         if let Some(diffs) = &chunk_diffs {
@@ -457,7 +430,7 @@ pub fn load_chunks_system(
 
                 ChunkType::Lod => {
                     // Un LOD por columna: heightmap de superficie (síncrono, barato).
-                    // Vive en `ColumnLods`, NO en `chunk_map`/`spatial_hash`.
+                    // Vive en `ColumnLods`, NO en `chunk_map`.
                     let column = IVec2::new(chunk_pos.x, chunk_pos.z);
                     if column_lods.columns.contains_key(&column) {
                         continue;
@@ -497,6 +470,8 @@ fn spawn_column_lod(
     seed: i32,
     kind: WorldKind,
 ) -> Option<Entity> {
+    #[cfg(feature = "tracy")]
+    let _span = info_span!("column_lod_build").entered();
     let lod_level = LodLevel::from_distance(distance_chunks);
     let mut lod_chunk = LodChunk::new(chunk_pos, lod_level);
     let mut terrain_gen = TerrainGenerator::new(seed, kind);
@@ -511,10 +486,12 @@ fn spawn_column_lod(
         commands
             .spawn((
                 Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(chunk_materials.real_handle(ChunkLOD::Ultra)),
+                MeshMaterial3d(chunk_materials.chunk_handle()),
                 Transform::from_xyz(0.0, -LOD_DROP, 0.0),
                 lod_chunk,
-                ChunkLOD::from_distance(distance_chunks as f32),
+                // Las teselas LOD quedan fuera del alcance de sombras (80 m), pero
+                // las cascadas igual las dibujaban como proyectoras
+                bevy::light::NotShadowCaster,
             ))
             .id(),
     )
@@ -523,8 +500,6 @@ fn spawn_column_lod(
 /// Sistema que completa la generación de chunks cuando las tareas terminan
 pub fn complete_chunk_generation_system(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    chunk_materials: Res<ChunkMaterials>,
     mut load_queue: ResMut<ChunkLoadQueue>,
     mut task_query: Query<(Entity, &mut ChunkGenerationTask)>,
     chunk_map: Res<ChunkMap>,
@@ -532,8 +507,6 @@ pub fn complete_chunk_generation_system(
     player_query: Query<&Transform, With<Player>>,
     time: Res<Time>,
 ) {
-    use crate::voxel::{greedy_mesh_basechunk, greedy_mesh_basechunk_water};
-
     // Posición del jugador en chunks: para integrar primero los huecos cercanos.
     let player_chunk = player_query
         .single()
@@ -569,41 +542,35 @@ pub fn complete_chunk_generation_system(
         if let Some((_chunk_pos, base_chunk, collider)) =
             future::block_on(future::poll_once(&mut task.task))
         {
-            // Solo el mesh de RENDER (con vecinos) se hace aquí; el collider ya
-            // vino construido desde el hilo de fondo.
-            let mesh = greedy_mesh_basechunk(&base_chunk, &chunk_map, &base_chunks);
+            // El mallado de RENDER necesita los vecinos, que solo se conocen ahora.
+            // Se copia su capa de contacto (barato) y el mallado en sí va a otra
+            // tarea de fondo; `complete_chunk_mesh_system` lo recoge.
+            let borders = NeighborBorders::gather(base_chunk.position, &chunk_map, &base_chunks);
+            let chunk_copy = base_chunk.clone();
+            let mesh_task = AsyncComputeTaskPool::get().spawn(async move {
+                let _span = info_span!("chunk_mesh").entered();
+                let mesh = greedy_mesh_with_borders(&chunk_copy, &borders, MeshLayer::Opaque);
+                // El pase del agua solo se paga si el chunk TIENE agua: en un bioma
+                // seco devolvería una malla vacía tras todo el trabajo.
+                let water = chunk_copy
+                    .has_water()
+                    .then(|| greedy_mesh_with_borders(&chunk_copy, &borders, MeshLayer::Water))
+                    .filter(|m| m.count_vertices() > 0);
+                (mesh, water)
+            });
 
-            // Malla translúcida del agua. El pase completo (3 ejes × 32 slices,
-            // con consulta de vecinos) solo se paga si el chunk TIENE agua: en un
-            // bioma seco devolvería una malla vacía tras todo el trabajo, y esto
-            // corre para hasta MAX_CHUNK_COMPLETIONS_PER_FRAME chunks por frame
-            // en el hilo principal.
-            let water_handle = base_chunk
-                .has_water()
-                .then(|| greedy_mesh_basechunk_water(&base_chunk, &chunk_map, &base_chunks))
-                .filter(|m| m.count_vertices() > 0)
-                .map(|m| meshes.add(m));
-
+            // El BaseChunk entra YA (no al terminar el mesh) para que los chunks
+            // que se integren después lo vean como vecino.
             let mut ec = commands.entity(entity);
             ec.insert((
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(chunk_materials.real_handle(ChunkLOD::Ultra)),
                 Transform::default(),
                 base_chunk,
-                ChunkLOD::Ultra,
+                ChunkMeshTask(mesh_task),
             ));
+            // Collider sin RigidBody = estático para Rapier; con `RigidBody::Fixed`
+            // Rapier hacía writeback de miles de cuerpos inmóviles cada frame.
             if let Some(collider) = collider {
-                ec.insert((RigidBody::Fixed, collider));
-            }
-            // El agua es una entidad hija (mismo espacio-mundo): se despawnea en
-            // cascada con el chunk al descargarse. Sin collider: se atraviesa.
-            if let Some(water_handle) = water_handle {
-                ec.with_child((
-                    WaterMesh,
-                    Mesh3d(water_handle),
-                    MeshMaterial3d(chunk_materials.water_handle()),
-                    Transform::default(),
-                ));
+                ec.insert(ChunkCollider(collider));
             }
             ec.remove::<ChunkGenerationTask>();
 
@@ -624,11 +591,42 @@ pub fn complete_chunk_generation_system(
     }
 }
 
+/// Inserta el mesh de render (y el agua) de los chunks cuya tarea de mallado
+/// terminó. En el hilo principal solo queda registrar los assets.
+pub fn complete_chunk_mesh_system(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    chunk_materials: Res<ChunkMaterials>,
+    mut task_query: Query<(Entity, &mut ChunkMeshTask)>,
+) {
+    for (entity, mut task) in &mut task_query {
+        let Some((mesh, water)) = future::block_on(future::poll_once(&mut task.0)) else {
+            continue;
+        };
+
+        let mut ec = commands.entity(entity);
+        ec.insert((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(chunk_materials.chunk_handle()),
+        ));
+        // El agua es una entidad hija (mismo espacio-mundo): se despawnea en
+        // cascada con el chunk al descargarse. Sin collider: se atraviesa.
+        if let Some(water) = water {
+            ec.with_child((
+                WaterMesh,
+                Mesh3d(meshes.add(water)),
+                MeshMaterial3d(chunk_materials.water_handle()),
+                Transform::default(),
+            ));
+        }
+        ec.remove::<ChunkMeshTask>();
+    }
+}
+
 /// Sistema que descarga chunks lejanos
 pub fn unload_chunks_system(
     mut commands: Commands,
     mut chunk_map: ResMut<ChunkMap>,
-    mut spatial_hash: ResMut<SpatialHashGrid>,
     mut load_queue: ResMut<ChunkLoadQueue>,
 ) {
     // Descargar hasta MAX_CHUNKS_TO_UNLOAD_PER_FRAME chunks por frame
@@ -647,10 +645,51 @@ pub fn unload_chunks_system(
             // despawnear la entidad vieja.
             if chunk_map.chunks.get(&chunk_pos) == Some(&entity) {
                 chunk_map.chunks.remove(&chunk_pos);
-                spatial_hash.remove(chunk_pos);
             }
             commands.entity(entity).despawn();
         }
+    }
+}
+
+/// Activa en Rapier los colliders de los chunks cercanos a cualquier cuerpo
+/// dinámico (jugadores, drops; en multijugador también los remotos) y desactiva
+/// el resto. Un `ChunkCollider` cambiado (voxel roto) se vuelve a insertar.
+pub fn update_chunk_colliders_system(
+    mut commands: Commands,
+    chunk_map: Res<ChunkMap>,
+    bodies: Query<(&RigidBody, &GlobalTransform)>,
+    chunk_colliders: Query<(Ref<ChunkCollider>, Has<Collider>)>,
+    active: Query<(Entity, &BaseChunk), (With<ChunkCollider>, With<Collider>)>,
+) {
+    let mut wanted = HashSet::new();
+    for (body, transform) in &bodies {
+        if *body != RigidBody::Dynamic {
+            continue;
+        }
+        let center = world_pos_to_chunk_pos(transform.translation());
+        let r = PHYSICS_CHUNK_RADIUS;
+        for x in -r..=r {
+            for y in -r..=r {
+                for z in -r..=r {
+                    wanted.insert(center + IVec3::new(x, y, z));
+                }
+            }
+        }
+    }
+
+    for pos in &wanted {
+        let Some(&entity) = chunk_map.chunks.get(pos) else { continue };
+        let Ok((chunk_collider, has_collider)) = chunk_colliders.get(entity) else { continue };
+        if !has_collider || chunk_collider.is_changed() {
+            commands.entity(entity).insert(chunk_collider.0.clone());
+        }
+    }
+
+    // HACK(DereckAn): una sola baja por frame. parry 0.25 (bevy_rapier 0.32) entra
+    // en pánico con varias bajas sin un refit entre medias si el árbol se reduce a
+    // una raíz parcial; arreglado en parry 0.28, que exige Bevy 0.18 (dimforge/parry#409).
+    if let Some((entity, _)) = active.iter().find(|(_, chunk)| !wanted.contains(&chunk.position)) {
+        commands.entity(entity).remove::<Collider>();
     }
 }
 
@@ -658,6 +697,8 @@ pub fn unload_chunks_system(
 /// (sin vecinos, ignora el follaje). Pensado para correr en el hilo de fondo.
 /// `None` si el chunk no tiene geometría colisionable.
 pub fn build_chunk_collider(chunk: &BaseChunk) -> Option<Collider> {
+    #[cfg(feature = "tracy")]
+    let _span = info_span!("chunk_collider_build").entered();
     let mesh = crate::voxel::greedy_mesh_basechunk_collider_simple(chunk);
     (mesh.count_vertices() > 0).then(|| create_terrain_collider(&mesh))
 }
@@ -765,6 +806,25 @@ fn world_pos_to_chunk_pos(world_pos: Vec3) -> IVec3 {
     )
 }
 
+/// Chunks Y que se cargan por columna Real. Toda posición del rango acaba como
+/// `BaseChunk` mallado o `EmptyChunk`; el terreno lejano usa eso para saber
+/// cuándo una columna está completa.
+pub fn real_chunk_y_range(kind: WorldKind) -> std::ops::RangeInclusive<i32> {
+    // -1 hasta +4 chunks (mejor rendimiento). El desierto tiene dunas más altas
+    // (~19.5 m), así que sube el techo para no recortarlas plano.
+    let y_max = match kind {
+        WorldKind::Desert => 6,
+        WorldKind::Normal => 4,
+        // Montañas heladas muy altas (~60 m): sube el techo para no recortar picos.
+        WorldKind::Ice | WorldKind::Test | WorldKind::Benchmark => 20,
+        // Manglar: los islotes son bajos (~2.5 m) pero los robles realistas de la
+        // tierra seca llegan a ~10 m, así que su copa cae en el chunk y=4. Con
+        // techo 3 saldrían decapitados en plano a y=127 voxels.
+        WorldKind::Mangrove => 4,
+    };
+    -1..=y_max
+}
+
 /// Mitad "LOD → Real" de la transición, sin huecos: RETIRA el backdrop LOD de una
 /// columna solo cuando el terreno Real ya la cubre (su chunk de superficie existe
 /// y está mallado). Hasta entonces el LOD sigue visible mientras el Real se genera
@@ -775,7 +835,7 @@ pub fn retire_covered_lods_system(
     mut commands: Commands,
     mut column_lods: ResMut<ColumnLods>,
     chunk_map: Res<ChunkMap>,
-    base_chunks: Query<&BaseChunk>,
+    meshed_chunks: Query<(), (With<BaseChunk>, Without<ChunkMeshTask>)>,
     player_query: Query<&Transform, With<Player>>,
     world_seed: Res<WorldSeed>,
     world_kind: Res<WorldKind>,
@@ -819,7 +879,7 @@ pub fn retire_covered_lods_system(
         let covered = chunk_map
             .chunks
             .get(&surface_pos)
-            .is_some_and(|&e| base_chunks.get(e).is_ok());
+            .is_some_and(|&e| meshed_chunks.contains(e));
         if covered {
             commands.entity(lod_entity).despawn();
             retired.push(column);
@@ -840,7 +900,6 @@ pub fn evict_real_to_lod_system(
     mut commands: Commands,
     mut column_lods: ResMut<ColumnLods>,
     mut chunk_map: ResMut<ChunkMap>,
-    mut spatial_hash: ResMut<SpatialHashGrid>,
     mut load_queue: ResMut<ChunkLoadQueue>,
     mut meshes: ResMut<Assets<Mesh>>,
     chunk_materials: Res<ChunkMaterials>,
@@ -905,7 +964,66 @@ pub fn evict_real_to_lod_system(
     // 2) Sacar del mapa YA (para no re-encolar) y despawnear con presupuesto.
     for (pos, entity) in to_remove {
         chunk_map.chunks.remove(&pos);
-        spatial_hash.remove(pos);
         load_queue.to_unload.push((pos, entity));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// Mundo con un cuerpo dinámico en el origen y dos chunks con collider
+    /// guardado: uno junto al cuerpo y otro lejos. Devuelve (cerca, lejos).
+    fn world_with_body_and_chunks() -> (World, Entity, Entity) {
+        let mut world = World::new();
+        let mut chunk_map = ChunkMap { chunks: default() };
+        let mut spawn_chunk = |world: &mut World, pos: IVec3| {
+            let entity = world
+                .spawn((BaseChunk::new(pos, 0, WorldKind::Normal), ChunkCollider(Collider::ball(1.0))))
+                .id();
+            chunk_map.chunks.insert(pos, entity);
+            entity
+        };
+        let near = spawn_chunk(&mut world, IVec3::new(1, 0, 0));
+        let far = spawn_chunk(&mut world, IVec3::new(PHYSICS_CHUNK_RADIUS + 1, 0, 0));
+        world.insert_resource(chunk_map);
+        world.spawn((RigidBody::Dynamic, GlobalTransform::default()));
+        (world, near, far)
+    }
+
+    #[test]
+    fn chunk_near_a_dynamic_body_gets_a_rapier_collider() {
+        let (mut world, near, _) = world_with_body_and_chunks();
+
+        world.run_system_once(update_chunk_colliders_system).unwrap();
+
+        assert!(world.entity(near).contains::<Collider>());
+    }
+
+    #[test]
+    fn chunk_far_from_every_dynamic_body_loses_its_rapier_collider() {
+        let (mut world, _, far) = world_with_body_and_chunks();
+        world.entity_mut(far).insert(Collider::ball(1.0));
+
+        world.run_system_once(update_chunk_colliders_system).unwrap();
+
+        assert!(!world.entity(far).contains::<Collider>());
+    }
+
+    #[test]
+    fn at_most_one_rapier_collider_is_removed_per_frame() {
+        let (mut world, _, far) = world_with_body_and_chunks();
+        let farther = IVec3::new(PHYSICS_CHUNK_RADIUS + 2, 0, 0);
+        let farther = world
+            .spawn((BaseChunk::new(farther, 0, WorldKind::Normal), ChunkCollider(Collider::ball(1.0))))
+            .id();
+        world.entity_mut(far).insert(Collider::ball(1.0));
+        world.entity_mut(farther).insert(Collider::ball(1.0));
+
+        world.run_system_once(update_chunk_colliders_system).unwrap();
+
+        let still_active = [far, farther].map(|e| world.entity(e).contains::<Collider>());
+        assert_eq!(still_active.iter().filter(|&&has| has).count(), 1);
     }
 }

@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// Chunk base de 32³ (usa heap para evitar stack overflow)
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct BaseChunk {
     pub voxel_types: Box<[[[VoxelType; BASE_CHUNK_SIZE]; BASE_CHUNK_SIZE]; BASE_CHUNK_SIZE]>,
     pub position: IVec3,
@@ -42,12 +42,6 @@ impl BaseChunk {
         // Generar terreno usando la versión optimizada con biomas
         chunk.generate_terrain(seed, kind);
         chunk
-    }
-
-    /// Un voxel es sólido si no es aire. Reemplaza a `get_density() <= 0.0`:
-    /// `voxel_types` ya contiene exactamente esa información.
-    pub fn is_solid(&self, x: usize, y: usize, z: usize) -> bool {
-        self.voxel_types[x][y][z] != VoxelType::Air
     }
 
     /// ¿Hay algún voxel de agua en el chunk? Un escaneo lineal (32³ comparaciones

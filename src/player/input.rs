@@ -5,6 +5,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 /// Bloquea y oculta el cursor (modo juego).
 pub fn grab_cursor(mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>) {
+    if crate::core::benchmark_active() { return; }
     if let Ok(mut cursor) = cursor.single_mut() {
         cursor.grab_mode = CursorGrabMode::Locked;
         cursor.visible = false;

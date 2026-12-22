@@ -42,7 +42,7 @@ pub fn place_grass(chunk: &mut BaseChunk, seed: i32, kind: WorldKind) {
     // El tufo crece sobre pasto (normal) o sobre arena (desierto), con densidades
     // distintas: el desierto es mucho más disperso.
     let (surface_needed, density, foliage) = match kind {
-        WorldKind::Normal => (VoxelType::Grass, GRASS_DENSITY, VoxelType::Foliage),
+        WorldKind::Normal | WorldKind::Test | WorldKind::Benchmark => (VoxelType::Grass, GRASS_DENSITY, VoxelType::Foliage),
         WorldKind::Desert => (
             VoxelType::Sand,
             DESERT_GRASS_DENSITY,
@@ -72,6 +72,9 @@ pub fn place_grass(chunk: &mut BaseChunk, seed: i32, kind: WorldKind) {
 
             let wx = origin_x + lx as i32;
             let wz = origin_z + lz as i32;
+            if kind == WorldKind::Benchmark && (wx as f32 * crate::core::VOXEL_SIZE).abs() <= 3.0 {
+                continue;
+            }
 
             // Desierto: el pasto solo aparece en parches (manchas), no parejo.
             if kind == WorldKind::Desert {
