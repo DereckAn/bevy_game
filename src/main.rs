@@ -49,13 +49,18 @@ fn main() {
     // Función principal que ejecuta Rust al iniciar
     App::new() // Crea una nueva aplicación de Bevy
         .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
+            primary_window: (!core::benchmark_offscreen()).then(|| Window {
                 title: "Voxel game".to_string(),
                 // Sin vsync al perfilar: con el tope de refresco los cambios de coste GPU no se ven en los FPS
                 #[cfg(feature = "benchmark")]
                 present_mode: bevy::window::PresentMode::AutoNoVsync,
                 ..default()
             }),
+            exit_condition: if core::benchmark_offscreen() {
+                bevy::window::ExitCondition::DontExit
+            } else {
+                bevy::window::ExitCondition::OnAllClosed
+            },
             // El cursor arranca visible (estamos en MainMenu); el estado
             // del juego lo bloquea/libera en player/input.rs
             ..default()

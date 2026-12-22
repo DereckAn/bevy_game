@@ -4,7 +4,13 @@ use crate::{
     player::Player,
     voxel::{BaseChunk, ChunkGenerationTask, ChunkLoadQueue, ChunkMeshTask, LodChunk},
 };
-use bevy::{app::AppExit, prelude::*};
+use bevy::{
+    app::AppExit,
+    camera::RenderTarget,
+    prelude::*,
+    render::{Render, RenderApp, RenderSystems, render_resource::{PollType, TextureFormat}, renderer::RenderDevice},
+    window::Monitor,
+};
 use bevy_rapier3d::prelude::{RigidBody, Velocity};
 use std::{
     fs::OpenOptions,
@@ -45,10 +51,39 @@ pub(super) fn install(app: &mut App) {
     .add_systems(Startup, start)
     .add_systems(PreUpdate, drive.after(bevy::input::InputSystems))
     .add_systems(Last, record);
+    if crate::core::benchmark_offscreen() {
+        app.init_resource::<OffscreenTarget>()
+            .add_systems(PostUpdate, render_to_texture.before(bevy::camera::CameraUpdateSystems));
+        app.sub_app_mut(RenderApp)
+            .add_systems(Render, wait_for_gpu.in_set(RenderSystems::Cleanup));
+    }
     info!(
         "BENCHMARK version=1 seed=1337 warmup=10s-settled timeout=300s route=idle20-walk40-turn10-return40 csv={:?}",
         path
     );
+}
+
+/// Texture that replaces the window, with the size of the usual one on this Mac.
+#[derive(Resource)]
+struct OffscreenTarget(Handle<Image>);
+
+impl FromWorld for OffscreenTarget {
+    fn from_world(world: &mut World) -> Self {
+        let image = Image::new_target_texture(2560, 1440, TextureFormat::Bgra8UnormSrgb);
+        Self(world.resource_mut::<Assets<Image>>().add(image))
+    }
+}
+
+fn render_to_texture(target: Res<OffscreenTarget>, mut cameras: Query<&mut Camera, Added<Camera>>) {
+    for mut camera in &mut cameras {
+        camera.target = RenderTarget::Image(target.0.clone().into());
+    }
+}
+
+/// Nothing is presented, so nothing else holds the CPU back: without this wait
+/// frames pile up and their time leaves out the GPU.
+fn wait_for_gpu(device: Res<RenderDevice>) {
+    device.poll(PollType::Wait).expect("GPU wait");
 }
 
 fn start(
@@ -161,6 +196,13 @@ fn drive(world: &mut World) {
         .resource::<Benchmark>()
         .started
         .map(|start| now - start);
+    if elapsed == Some(0.0) {
+        for monitor in world.query::<&Monitor>().iter(world) {
+            if let Some(rate) = monitor.refresh_rate_millihertz {
+                info!("BENCHMARK display_hz={:.3}", f64::from(rate) / 1000.0);
+            }
+        }
+    }
     let (_, z, yaw) = elapsed.map(route).unwrap_or(("warmup", 0.0, 0.0));
     // Fixed body avoids gravity and collision integration perturbing the camera path.
     world

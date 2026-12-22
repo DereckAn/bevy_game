@@ -65,7 +65,7 @@ Per-second summaries can cover less than a full second after segment transitions
 CSV output is optional, buffered, and flushed once per report; existing files are
 never overwritten. A forced kill can lose the final buffered rows. Reporting and
 I/O have overhead, with a dedicated report span for inspecting it. All new hooks
-are compiled only with `tracy`; the frame-time display unit fix applies always.
+are compiled only with `benchmark` (included in `tracy`); the frame-time display unit fix applies always.
 
 Additional CPU zones cover far tile generation, column LOD construction, tree
 proxy construction, and collider construction. No gameplay scheduling, caching,

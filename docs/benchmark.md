@@ -10,10 +10,11 @@ allows manual exploration, with normal player physics.
 From the repository:
 
 ```sh
-python3 scripts/run_benchmark.py
+python3 scripts/run_benchmark.py              # in a window, like the real game
+python3 scripts/run_benchmark.py --offscreen  # to compare versions
 ```
 
-The script builds the release binary with Tracy instrumentation, opens the game,
+The script builds the release binary with the `benchmark` feature, opens the game,
 selects BENCHMARK with seed 1337 automatically, freezes daylight, waits for near
 and far loading to settle for ten consecutive seconds, and executes:
 
@@ -22,26 +23,92 @@ and far loading to settle for ten consecutive seconds, and executes:
 - 10 seconds turning 180 degrees at the endpoint.
 - 40 seconds returning to the origin.
 
-It writes CSV/log files and a `summary.json` with sample counts, mean, median,
-p95, p99 and maximum frame times, then exits automatically. No clicks, F8 presses,
-Tracy connection, or native Metal recording are required. Keep the game visible;
-avoid other heavy work during a measured run. Closing the window aborts the run;
-the runner rejects incomplete results. A 300-second in-game deadline and a
-360-second runner timeout prevent indefinite waits.
+It writes CSV/log files and `summary.json` to a new folder in
+`benchmark_results/` (ignored by git), then exits. No clicks, F8 presses, Tracy
+connection, or native Metal recording are required. Avoid other heavy work during
+a run. A 300-second in-game deadline and a 360-second runner timeout prevent
+indefinite waits.
 
-For all isolated pixel-shading comparisons:
+Other options: `--suite` runs baseline, far-terrain bypass, tree-proxy bypass,
+voxel-pixel bypass and a repeated baseline to expose drift, each in a fresh
+process. `--tracy` builds with Tracy, to record a trace. `--output <new folder>`
+chooses the folder. `--skip-build` uses the existing release binary: only use it
+when you know it is current.
 
-```sh
-python3 scripts/run_benchmark.py --suite
-```
+Tests: `python3 -m unittest discover scripts` for the runner, and
+`cargo test --features benchmark benchmark` for the game side. Plain `cargo test`
+does not compile the benchmark.
 
-This runs baseline, far-terrain bypass, tree-proxy bypass, voxel-pixel bypass,
-and a repeated baseline to expose drift. Each run uses a fresh process and the
-same absolute-time route. The runner explicitly sets every isolation flag and
-removes any inherited `BEVY_PROFILE_CSV`. Flags are recorded in logs and summary.
-Use `--output /tmp/my-new-benchmark` for a new directory, or `--skip-build` only
-when the release binary is known to be current. Existing directories/files are
-never overwritten. Send the output directory path for analysis.
+## When a run counts
+
+The runner **rejects** a run when the game logs an error or a panic (for example a
+broken shader), when the route does not finish, or when another `bevy_game` is
+running or starts during the run. It prints a **warning**, also saved in `summary.json`, when the Mac is on
+battery, a Rust build was running, the window lost focus, the resolution changed,
+or a phase is limited by the display.
+
+Only compare two results when all of this matches:
+
+- `conditions.scene`: a hash of the voxels around the start of the lane. The map is
+  built by the live terrain, tree and grass code, so changing the flora changes the
+  scene. It does not cover shaders, colours or the rest of the route.
+- `offscreen` and `tracy`.
+- Resolution, power source, and no warnings.
+
+`summary.json` also holds the commit and whether there were uncommitted changes.
+With `--skip-build` that describes the working tree, not necessarily the binary.
+
+## Reading the summary
+
+- `mean_ms`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`: frame times of each phase.
+- `over_16_7_ms_share`, `over_33_3_ms_share`: share of slow frames.
+- `queued_max`, `queued_end`, `chunks_end`: chunks waiting to load, and loaded.
+  Loading starts up to 16 chunks **per frame**, so a faster build also loads more of
+  the world. If the queue or chunk count differs between two runs, part of the
+  frame-time difference comes from loading.
+- `load_s`: time until the map finished loading. `peak_memory_gb`: peak memory.
+
+## The display limit and offscreen runs
+
+In a window the average frame rate can stop at the display's, even with
+`AutoNoVsync`: one idle phase on 2026-12-22 ran at 119.7 frames per second on the
+120 Hz screen (mean 8.35 ms). A faster scene would give the same mean. Single
+frames can still be shorter or longer, because the window system also spaces them
+unevenly: in another run idle frames went from 5 to 35 ms with nothing moving.
+
+`--offscreen` renders to a 2560×1440 texture without a window and waits for the
+GPU to finish every frame. There is no display limit and no window focus to lose.
+The game still shows an icon in the Dock: closing it aborts the run.
+The wait checks once per millisecond, and nothing is presented, so these times are
+for comparing versions, not for quoting the FPS of the game.
+
+### Noise and the cost of Tracy
+
+2026-12-22, M3 Max **on battery**, offscreen, same code and scene. Median / mean
+frame time in ms; the two runs without Tracy are the same binary:
+
+| Phase | Run 1 | Run 2 | With Tracy |
+| --- | ---: | ---: | ---: |
+| Idle | 13.68 / 13.90 | 14.35 / 17.37 | 14.29 / 15.56 |
+| Walk | 15.65 / 15.78 | 15.89 / 17.05 | 16.41 / 20.22 |
+| Turn | 14.51 / 14.85 | 14.73 / 14.91 | 15.41 / 16.16 |
+| Return | 18.85 / 18.78 | 19.67 / 19.67 | 20.67 / 21.06 |
+| Peak memory | 9.7 GB | 9.7 GB | 15.8 GB |
+
+- **Compare medians.** Between equal runs the median changed 1.5 to 4.9%, but the
+  mean up to 25% and p95 up to 143%, because of short bursts of slow frames that
+  do not come from the game. With one run per version, do not trust a median
+  difference under about 5%.
+- **Tracy adds about 6 GB of memory.** Its median frame time was 4 to 7% higher while
+  moving and within the noise when idle. That is one Tracy run, so the time cost is
+  an estimate.
+- A Rust build during a run raised mean idle from 13.9 to 21.1 ms: discard runs with
+  that warning.
+- The load queue grew to about 50,000 chunks while moving in every run and did not
+  drain before the end.
+
+Not verified: that offscreen can measure an average below 8.3 ms. The cheapest scene
+tried (all three pixel bypasses) took 10.1 ms, against about 14 ms for the full one.
 
 ## Scope and interpretation
 
@@ -64,6 +131,12 @@ The CSV measures CPU-observed frame intervals, not per-pass GPU execution.
 No digging, edit-persistence assertion, screenshot validation, or long-distance
 unload guarantee is included in version 1. Those need separate checkpoints and
 assertions rather than treating a successful render route as a gameplay test.
+
+## History
+
+The sections below are records from October 2026. They used Tracy builds and an
+older scene, so their numbers cannot be compared with new ones, and their `/tmp`
+files are gone.
 
 ## Validation
 

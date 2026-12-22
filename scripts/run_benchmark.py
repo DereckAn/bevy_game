@@ -94,20 +94,33 @@ def read_log(text):
     windows = re.findall(r'PROFILE window: pixels=(\S+) .*focused=(true|false)', measured)
     return {'scene': re.search(r'BENCHMARK scene=(\w+)', text)[1],
             'load_s': float(re.search(r'BENCHMARK loaded_s=([\d.]+)', text)[1]),
+            'display_hz': [float(hz) for hz in re.findall(r'BENCHMARK display_hz=([\d.]+)', text)],
             'resolutions': sorted({pixels for pixels, _ in windows}),
-            'focused_share': sum(focused == 'true' for _, focused in windows) / len(windows)}
+            # An offscreen run has no window.
+            'focused_share': sum(focused == 'true' for _, focused in windows) / len(windows) if windows else None}
 
 
-def warnings_for(conditions):
+def is_display_limited(mean_ms, display_hz):
+    """Single frames can be shorter, but the average rate stops at the display's:
+    there a cheaper scene measures the same."""
+    return any(abs(mean_ms * hz / 1000 - 1) < 0.03 for hz in display_hz)
+
+
+def warnings_for(conditions, phases):
     warnings = []
     if conditions['power'] == 'Battery Power':
         warnings.append('running on battery')
-    if conditions['focused_share'] < 1:
+    if conditions['focused_share'] is not None and conditions['focused_share'] < 1:
         warnings.append(f"window focused in only {conditions['focused_share']:.0%} of samples")
-    if len(conditions['resolutions']) != 1:
+    if len(conditions['resolutions']) > 1:
         warnings.append(f"resolution changed: {conditions['resolutions']}")
     if conditions['compiler_ran']:
         warnings.append('a Rust build was running')
+    if conditions['focused_share'] is not None:
+        limited = [name for name, stats in phases.items()
+                   if is_display_limited(stats['mean_ms'], conditions['display_hz'])]
+        if limited:
+            warnings.append(f"limited by the display: {', '.join(limited)}; use --offscreen to compare")
     return warnings
 
 
@@ -116,6 +129,8 @@ def main():
     parser.add_argument('--suite', action='store_true', help='run baseline, far, trees, voxels, then baseline again')
     parser.add_argument('--output', type=Path, help='new output directory')
     parser.add_argument('--asset-root', type=Path, help='directory containing an alternate assets folder')
+    parser.add_argument('--offscreen', action='store_true',
+                        help='render to a texture without a window, so the display cannot limit the frame rate')
     parser.add_argument('--tracy', action='store_true', help='build with Tracy, to record a trace; adds its own cost')
     parser.add_argument('--skip-build', action='store_true', help='use an already built release binary')
     args = parser.parse_args()
@@ -127,12 +142,12 @@ def main():
     runs = [('baseline', (0, 0, 0))]
     if args.suite:
         runs += [('far', (1, 0, 0)), ('trees', (0, 1, 0)), ('voxels', (0, 0, 1)), ('baseline-repeat', (0, 0, 0))]
-    report = {'version': 2, 'tracy': args.tracy, 'code': code_version(root), 'runs': {}}
+    report = {'version': 2, 'tracy': args.tracy, 'offscreen': args.offscreen, 'code': code_version(root), 'runs': {}}
     for label, flags in runs:
         env = os.environ.copy()
         env.pop('BEVY_PROFILE_CSV', None)
         env['BEVY_ASSET_ROOT'] = str(args.asset_root.resolve() if args.asset_root else root)
-        env.update(BEVY_BENCHMARK='1', BEVY_BENCHMARK_CSV=str(output / f'{label}.csv'))
+        env.update(BEVY_BENCHMARK='1', BEVY_BENCHMARK_OFFSCREEN=str(int(args.offscreen)), BEVY_BENCHMARK_CSV=str(output / f'{label}.csv'))
         for name, value in zip(('FAR', 'TREES', 'VOXELS'), flags):
             env[f'BEVY_PROFILE_SKIP_{name}'] = str(value)
         print(f'Running {label}; automatic map, warmup and route. Output: {output}', flush=True)
@@ -143,16 +158,18 @@ def main():
         try:
             conditions = read_log(log_path.read_text())
         except RuntimeError as error:
-            raise RuntimeError(f'{label}: {error}; inspect {log_path}') from None
+            raise RuntimeError(f'{label}: {error} (exit code {exit_code}; negative: killed from outside); '
+                               f'inspect {log_path}') from None
         if exit_code:
             raise RuntimeError(f'{label} exited with code {exit_code}; inspect {log_path}')
         conditions.update(power=power_source(), compiler_ran=compiler_ran)
-        warnings = warnings_for(conditions)
+        phases = summarize(output / f'{label}.csv')
+        warnings = warnings_for(conditions, phases)
         report['runs'][label] = {'flags': flags, 'conditions': conditions, 'warnings': warnings,
-                                 'peak_memory_gb': round(peak_memory / 1e9, 2), 'phases': summarize(output / f'{label}.csv')}
+                                 'peak_memory_gb': round(peak_memory / 1e9, 2), 'phases': phases}
         (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
         for phase, stats in report['runs'][label]['phases'].items():
-            print(f"  {phase}: mean {stats['mean_ms']:.2f} ms, p95 {stats['p95_ms']:.2f} ms, "
+            print(f"  {phase}: median {stats['p50_ms']:.2f} ms, mean {stats['mean_ms']:.2f} ms, p95 {stats['p95_ms']:.2f} ms, "
                   f"over 33 ms {stats['over_33_3_ms_share']:.1%}, queue at end {stats['queued_end']}")
         print(f"  loaded in {conditions['load_s']:.0f} s, peak memory {peak_memory / 1e9:.1f} GB")
         for warning in warnings:
