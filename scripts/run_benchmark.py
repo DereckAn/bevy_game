@@ -169,7 +169,7 @@ def main():
                                  'peak_memory_gb': round(peak_memory / 1e9, 2), 'phases': phases}
         (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
         for phase, stats in report['runs'][label]['phases'].items():
-            print(f"  {phase}: mean {stats['mean_ms']:.2f} ms, p95 {stats['p95_ms']:.2f} ms, "
+            print(f"  {phase}: median {stats['p50_ms']:.2f} ms, mean {stats['mean_ms']:.2f} ms, p95 {stats['p95_ms']:.2f} ms, "
                   f"over 33 ms {stats['over_33_3_ms_share']:.1%}, queue at end {stats['queued_end']}")
         print(f"  loaded in {conditions['load_s']:.0f} s, peak memory {peak_memory / 1e9:.1f} GB")
         for warning in warnings:

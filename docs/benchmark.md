@@ -82,18 +82,33 @@ The game still shows an icon in the Dock: closing it aborts the run.
 The wait checks once per millisecond, and nothing is presented, so these times are
 for comparing versions, not for quoting the FPS of the game.
 
-First runs, 2026-12-22, M3 Max **on battery**, same build and scene:
+### Noise and the cost of Tracy
 
-| Run | Idle mean / p50 ms | Walk mean / p50 ms | Return mean / p50 ms | Peak memory |
-| --- | ---: | ---: | ---: | ---: |
-| Offscreen | 16.98 / 15.73 | 17.37 / 15.83 | 19.75 / 19.25 | 9.7 GB |
-| Window | 13.39 / 12.54 | 17.07 / 16.86 | 18.48 / 21.40 | 9.8 GB |
+2026-12-22, M3 Max **on battery**, offscreen, same code and scene. Median / mean
+frame time in ms; the two runs without Tracy are the same binary:
 
-These are one run each, so they are not a baseline. Offscreen idle also drifted
-between 13.5 and 18 ms (median of each two seconds). The noise between equal runs
-is **not measured yet**: a repeated offscreen run was discarded because another game
-started in the middle of it. In both runs the load queue grew to about 50,000 chunks
-while moving and did not drain.
+| Phase | Run 1 | Run 2 | With Tracy |
+| --- | ---: | ---: | ---: |
+| Idle | 13.68 / 13.90 | 14.35 / 17.37 | 14.29 / 15.56 |
+| Walk | 15.65 / 15.78 | 15.89 / 17.05 | 16.41 / 20.22 |
+| Turn | 14.51 / 14.85 | 14.73 / 14.91 | 15.41 / 16.16 |
+| Return | 18.85 / 18.78 | 19.67 / 19.67 | 20.67 / 21.06 |
+| Peak memory | 9.7 GB | 9.7 GB | 15.8 GB |
+
+- **Compare medians.** Between equal runs the median changed 1.5 to 4.9%, but the
+  mean up to 25% and p95 up to 143%, because of short bursts of slow frames that
+  do not come from the game. With one run per version, do not trust a median
+  difference under about 5%.
+- **Tracy adds about 6 GB of memory.** Its median frame time was 4 to 7% higher while
+  moving and within the noise when idle. That is one Tracy run, so the time cost is
+  an estimate.
+- A Rust build during a run raised mean idle from 13.9 to 21.1 ms: discard runs with
+  that warning.
+- The load queue grew to about 50,000 chunks while moving in every run and did not
+  drain before the end.
+
+Not verified: that offscreen can measure an average below 8.3 ms. The cheapest scene
+tried (all three pixel bypasses) took 10.1 ms, against about 14 ms for the full one.
 
 ## Scope and interpretation
 
