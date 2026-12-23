@@ -39,6 +39,10 @@ struct TreeColors {
     white_wood: Vec4,
     white_leaves: Vec4,
     cactus: Vec4,
+    birch_wood: Vec4,
+    birch_leaves: Vec4,
+    willow_leaves: Vec4,
+    willow_leaves_deep: Vec4,
 }
 impl Material for TreeMaterial {
     fn vertex_shader() -> ShaderRef {
@@ -85,6 +89,10 @@ impl FromWorld for TreeMaterialHandle {
                         white_wood: color(VoxelType::WhiteWood),
                         white_leaves: color(VoxelType::WhiteLeaves),
                         cactus: color(VoxelType::Cactus),
+                        birch_wood: color(VoxelType::BirchWood),
+                        birch_leaves: color(VoxelType::BirchLeaves),
+                        willow_leaves: color(VoxelType::WillowLeaves),
+                        willow_leaves_deep: color(VoxelType::WillowLeavesDeep),
                     },
                 }),
         )
@@ -176,8 +184,15 @@ fn proxy_shape(kind: TreeKind) -> Option<f32> {
         TreeKind::SnowyPine => Some(2.0),
         TreeKind::WhiteBirch => Some(3.0),
         TreeKind::Cactus => Some(4.0),
+        TreeKind::Birch => Some(5.0),
+        TreeKind::Willow => Some(6.0),
         _ => None,
     }
+}
+
+/// Media anchura de la caja que rodea la forma, en fracción de la altura.
+fn proxy_half_width(shape: f32) -> f32 {
+    if shape == 6.0 { 0.52 } else { 0.23 }
 }
 
 fn append_proxy(
@@ -190,20 +205,21 @@ fn append_proxy(
     indices: &mut Vec<u32>,
 ) {
     let first = p.len() as u32;
+    let w = proxy_half_width(shape);
     // Outward winding, seen from outside; the material rasterizes back faces.
     for v in [
-        Vec3::new(-0.23, 0., -0.23),
-        Vec3::new(0.23, 0., -0.23),
-        Vec3::new(0.23, 0., 0.23),
-        Vec3::new(-0.23, 0., 0.23),
-        Vec3::new(-0.23, 1., -0.23),
-        Vec3::new(0.23, 1., -0.23),
-        Vec3::new(0.23, 1., 0.23),
-        Vec3::new(-0.23, 1., 0.23),
+        Vec3::new(-w, 0., -w),
+        Vec3::new(w, 0., -w),
+        Vec3::new(w, 0., w),
+        Vec3::new(-w, 0., w),
+        Vec3::new(-w, 1., -w),
+        Vec3::new(w, 1., -w),
+        Vec3::new(w, 1., w),
+        Vec3::new(-w, 1., w),
     ] {
         p.push((base + v * height).to_array());
         data.push(base.extend(height).to_array());
-        species.push([shape, 0.0]);
+        species.push([shape, w]);
     }
     for face in [
         [0, 1, 2, 3],

@@ -2,7 +2,7 @@
 //! horizontal y luego suben. Todo el cuerpo es `VoxelType::Cactus` (verde), sin
 //! madera.
 
-use super::voxelize::{add_leaf_blob, next_rand, voxelize_segment, Segment, TreeVoxel};
+use super::voxelize::{add_leaf_blob, next_rand, voxelize_segment, Clip, Segment, TreeVoxel};
 use crate::voxel::VoxelType;
 use bevy::prelude::*;
 use std::f32::consts::TAU;
@@ -26,7 +26,7 @@ const ARM_OUT_EXTRA_MAX: f32 = 6.0;
 
 /// Genera un cactus. `rng_seed` (del hash de la celda) → forma reproducible:
 /// mismo `rng_seed` + `trunk_height` → mismos voxels.
-pub fn cactus_template(rng_seed: u32, trunk_height: i32) -> Vec<TreeVoxel> {
+pub fn cactus_template(rng_seed: u32, trunk_height: i32, clip: Clip) -> Vec<TreeVoxel> {
     let mut out = Vec::new();
     let mut rng = rng_seed | 1;
     let h = trunk_height as f32;
@@ -36,8 +36,8 @@ pub fn cactus_template(rng_seed: u32, trunk_height: i32) -> Vec<TreeVoxel> {
     // Cuerpo: columna redonda con la punta en cúpula.
     let top = Vec3::new(0.0, h - r, 0.0);
     let body = Segment { start: Vec3::ZERO, end: top, thickness: r };
-    voxelize_segment(body, &mut out);
-    add_leaf_blob(top, r, VoxelType::Cactus, &mut out);
+    voxelize_segment(body, clip, &mut out);
+    add_leaf_blob(top, r, VoxelType::Cactus, clip, &mut out);
 
     // Brazos repartidos alrededor del cuerpo, cada uno a su altura.
     let arms = 1 + next_rand(&mut rng) % 3; // 1..=3
@@ -51,9 +51,9 @@ pub fn cactus_template(rng_seed: u32, trunk_height: i32) -> Vec<TreeVoxel> {
         // Sube hasta 15 % por debajo de la cima del cuerpo.
         let arm_top = Vec3::new(elbow.x, (h * 0.85 - arm_r).max(base_y + arm_r), elbow.z);
         let start = Vec3::new(0.0, base_y, 0.0);
-        voxelize_segment(Segment { start, end: elbow, thickness: arm_r }, &mut out);
-        voxelize_segment(Segment { start: elbow, end: arm_top, thickness: arm_r }, &mut out);
-        add_leaf_blob(arm_top, arm_r, VoxelType::Cactus, &mut out);
+        voxelize_segment(Segment { start, end: elbow, thickness: arm_r }, clip, &mut out);
+        voxelize_segment(Segment { start: elbow, end: arm_top, thickness: arm_r }, clip, &mut out);
+        add_leaf_blob(arm_top, arm_r, VoxelType::Cactus, clip, &mut out);
     }
 
     // `voxelize_segment` produce `Wood`; el cactus es verde de arriba abajo.
@@ -69,14 +69,14 @@ mod tests {
 
     #[test]
     fn cactus_is_all_cactus_voxels() {
-        let v = cactus_template(1234, 50);
+        let v = cactus_template(1234, 50, Clip::ALL);
         assert!(v.iter().all(|t| t.voxel_type == VoxelType::Cactus));
     }
 
     #[test]
     fn cactus_body_is_about_half_a_metre_across_at_four_metres() {
         // 40 voxels de alto → radio 2.7 → 5 voxels de ancho, bajo los brazos.
-        let width = cactus_template(7, 40)
+        let width = cactus_template(7, 40, Clip::ALL)
             .iter()
             .filter(|t| t.offset.y == 5 && t.offset.z == 0)
             .map(|t| t.offset.x)

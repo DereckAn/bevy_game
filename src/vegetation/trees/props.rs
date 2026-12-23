@@ -4,16 +4,11 @@
 
 use super::oak::oak_template;
 use super::voxelize::{
-    add_leaf_blob, next_rand, voxelize_segment, voxelize_tapered, Segment, TreeVoxel,
+    add_leaf_blob, rand01, voxelize_segment, voxelize_tapered, Clip, Segment, TreeVoxel,
 };
 use crate::voxel::VoxelType;
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
-
-/// Real pseudoaleatorio en [0, 1).
-fn rand01(rng: &mut u32) -> f32 {
-    (next_rand(rng) % 1000) as f32 / 1000.0
-}
 
 fn paint(voxels: &mut [TreeVoxel], voxel_type: VoxelType) {
     for v in voxels {
@@ -52,7 +47,7 @@ pub fn boulder_template(rng_seed: u32, radius: i32) -> Vec<TreeVoxel> {
 
 /// Grupo de tres agujas inclinadas (roca del desierto o picos de hielo): una
 /// principal de `height` voxels y dos menores a su lado.
-pub fn spire_template(rng_seed: u32, height: i32, voxel_type: VoxelType) -> Vec<TreeVoxel> {
+pub fn spire_template(rng_seed: u32, height: i32, voxel_type: VoxelType, clip: Clip) -> Vec<TreeVoxel> {
     let mut rng = rng_seed | 1;
     let h = height as f32;
     let base = if voxel_type == VoxelType::Ice { 1.5 + h * 0.07 } else { 3.0 + h * 0.08 };
@@ -66,21 +61,21 @@ pub fn spire_template(rng_seed: u32, height: i32, voxel_type: VoxelType) -> Vec<
         let foot = dir * offset;
         let tip = foot + dir * (h * size * 0.12) + Vec3::Y * (h * size);
         // Arranca bajo tierra: en una cuesta la base no queda en el aire.
-        voxelize_tapered(foot - Vec3::Y * base, tip, base * size.max(0.6), 0.7, &mut voxels);
+        voxelize_tapered(foot - Vec3::Y * base, tip, base * size.max(0.6), 0.7, clip, &mut voxels);
     }
     paint(&mut voxels, voxel_type);
     voxels
 }
 
 /// Tronco caído de `length` voxels, tumbado en un ángulo al azar.
-pub fn log_template(rng_seed: u32, length: i32, radius: i32) -> Vec<TreeVoxel> {
+pub fn log_template(rng_seed: u32, length: i32, radius: i32, clip: Clip) -> Vec<TreeVoxel> {
     let mut rng = rng_seed | 1;
     let angle = rand01(&mut rng) * TAU;
     let half = Vec3::new(angle.cos(), 0.0, angle.sin()) * (length as f32 * 0.5);
     let center = Vec3::Y * (radius - 1) as f32;
     let mut voxels = Vec::new();
     let log = Segment { start: center - half, end: center + half, thickness: radius as f32 };
-    voxelize_segment(log, &mut voxels);
+    voxelize_segment(log, clip, &mut voxels);
     voxels
 }
 
@@ -105,8 +100,8 @@ pub fn stump_template(height: i32, radius: i32) -> Vec<TreeVoxel> {
 }
 
 /// Árbol muerto: las ramas del roble sin hojas.
-pub fn dead_tree_template(rng_seed: u32, trunk_height: i32, wood: VoxelType) -> Vec<TreeVoxel> {
-    let mut voxels = oak_template(rng_seed, trunk_height);
+pub fn dead_tree_template(rng_seed: u32, trunk_height: i32, wood: VoxelType, clip: Clip) -> Vec<TreeVoxel> {
+    let mut voxels = oak_template(rng_seed, trunk_height, clip);
     voxels.retain(|v| v.voxel_type == VoxelType::Wood);
     paint(&mut voxels, wood);
     voxels
@@ -135,10 +130,10 @@ pub fn fern_template(rng_seed: u32, radius: i32) -> Vec<TreeVoxel> {
 }
 
 /// Cactus barril: una bola apoyada en el suelo.
-pub fn barrel_cactus_template(radius: i32) -> Vec<TreeVoxel> {
+pub fn barrel_cactus_template(radius: i32, clip: Clip) -> Vec<TreeVoxel> {
     let mut voxels = Vec::new();
     let center = Vec3::Y * (radius - 1) as f32;
-    add_leaf_blob(center, radius as f32, VoxelType::Cactus, &mut voxels);
+    add_leaf_blob(center, radius as f32, VoxelType::Cactus, clip, &mut voxels);
     voxels
 }
 
@@ -148,7 +143,7 @@ mod tests {
 
     #[test]
     fn dead_tree_has_no_leaves() {
-        let voxels = dead_tree_template(777, 40, VoxelType::WhiteWood);
+        let voxels = dead_tree_template(777, 40, VoxelType::WhiteWood, Clip::ALL);
         assert!(voxels.iter().all(|v| v.voxel_type == VoxelType::WhiteWood));
     }
 

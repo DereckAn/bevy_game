@@ -2,8 +2,15 @@ use crate::voxel::{VoxelType, VOXEL_TYPE_COUNT};
 use bevy::prelude::*;
 
 /// Conteo de voxels recolectados por el jugador, indexado por `VoxelType as usize`.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct Inventory(pub [u32; VOXEL_TYPE_COUNT]);
+
+// A mano: `Default` solo se deriva para arrays de hasta 32 elementos.
+impl Default for Inventory {
+    fn default() -> Self {
+        Self([0; VOXEL_TYPE_COUNT])
+    }
+}
 
 impl Inventory {
     /// Suma `qty` voxels del tipo dado al inventario.

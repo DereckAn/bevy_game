@@ -38,7 +38,7 @@ pub fn palette_of(voxel_type: VoxelType) -> Option<Palette> {
         VoxelType::Stone => ([0.5, 0.5, 0.5], 0.60, 1.35, 6),
         VoxelType::Leaves => (config::LEAVES_COLOR, 0.80, 1.15, 4),
         VoxelType::PineNeedles => (config::PINE_COLOR, 0.80, 1.15, 4),
-        VoxelType::SmallLeaves => (config::SMALL_LEAVES_COLOR, 0.80, 1.15, 4),
+        VoxelType::BirchLeaves => (config::BIRCH_LEAVES_COLOR, 0.94, 1.06, 4),
         VoxelType::Bush => (config::BUSH_COLOR, 0.80, 1.20, 4),
         VoxelType::Cactus => (config::CACTUS_COLOR, 0.80, 1.20, 4),
         VoxelType::DesertGrass => (config::DESERT_GRASS_COLOR, 0.45, 1.20, 5),
@@ -57,6 +57,12 @@ pub fn palette_of(voxel_type: VoxelType) -> Option<Palette> {
         VoxelType::YellowFlower => (config::YELLOW_FLOWER_COLOR, 0.85, 1.10, 4),
         VoxelType::VioletFlower => (config::VIOLET_FLOWER_COLOR, 0.85, 1.15, 4),
         VoxelType::SnowBush => (config::SNOW_BUSH_COLOR, 0.85, 1.12, 4),
+        VoxelType::BirchWood => (config::BIRCH_WOOD_COLOR, 0.92, 1.05, 4),
+        VoxelType::BirchBark => (config::BIRCH_BARK_COLOR, 0.85, 1.15, 4),
+        VoxelType::BirchLeavesDark => (config::BIRCH_LEAVES_DARK_COLOR, 0.94, 1.06, 4),
+        VoxelType::WillowLeaves => (config::WILLOW_LEAVES_COLOR, 0.88, 1.12, 4),
+        VoxelType::WillowLeavesMid => (config::WILLOW_LEAVES_MID_COLOR, 0.88, 1.12, 4),
+        VoxelType::WillowLeavesDeep => (config::WILLOW_LEAVES_DEEP_COLOR, 0.88, 1.12, 4),
         _ => return None,
     };
     Some(Palette {

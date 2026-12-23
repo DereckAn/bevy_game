@@ -3,6 +3,7 @@
 //! `*_template`, declárala abajo, y añádela al `match` de `place_trees` (y al
 //! `TreeKind`) en `placement.rs`.
 
+mod birch;
 mod bush;
 mod cactus;
 mod mangrove;
@@ -13,6 +14,7 @@ mod props;
 mod realistic_oak;
 mod voxelize;
 mod white_tree;
+mod willow;
 
 // API pública del módulo (los paths `crate::vegetation::trees::*` siguen válidos).
 pub use placement::{

@@ -34,8 +34,16 @@ pub const LEAVES_COLOR: [f32; 3] = [0.2, 0.8, 0.2];
 /// Acículas de los pinos (verde oscuro).
 pub const PINE_COLOR: [f32; 3] = [0.08, 0.30, 0.12];
 
-/// Hojas de los árboles pequeños (verde más claro).
-pub const SMALL_LEAVES_COLOR: [f32; 3] = [0.45, 0.80, 0.35];
+/// Abedul: tronco blanco, bandas de corteza, copa verde claro y su base en sombra.
+pub const BIRCH_WOOD_COLOR: [f32; 3] = [0.90, 0.88, 0.85];
+pub const BIRCH_BARK_COLOR: [f32; 3] = [0.24, 0.20, 0.18];
+pub const BIRCH_LEAVES_COLOR: [f32; 3] = [0.46, 0.76, 0.28];
+pub const BIRCH_LEAVES_DARK_COLOR: [f32; 3] = [0.18, 0.52, 0.18];
+
+/// Sauce: verde vivo arriba, verde azulado en las puntas que cuelgan.
+pub const WILLOW_LEAVES_COLOR: [f32; 3] = [0.54, 0.77, 0.16];
+pub const WILLOW_LEAVES_MID_COLOR: [f32; 3] = [0.29, 0.60, 0.24];
+pub const WILLOW_LEAVES_DEEP_COLOR: [f32; 3] = [0.13, 0.47, 0.35];
 
 /// Tufos de pasto.
 pub const GRASS_COLOR: [f32; 3] = [0.20, 0.55, 0.15];

@@ -71,7 +71,9 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 
 ### Vegetación
 - Árboles voxel estampados en los chunks de forma determinista (varias especies,
-  roble realista incluido), separados por bloques según el bioma.
+  roble realista incluido), separados por bloques según el bioma. El
+  abedul de cajas (`trees/birch.rs`) sale en tres versiones; el sauce llorón
+  (`trees/willow.rs`) es un árbol singular, uno cada ~60 m como mucho.
 - Relleno del suelo en grupos: rocas, troncos caídos, tocones, helechos, cactus
   barril, agujas de roca y de hielo, árboles muertos (`trees/props.rs`); pasto
   corto, manchas de pasto alto y de flores (`grass.rs`).

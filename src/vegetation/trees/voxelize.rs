@@ -14,6 +14,20 @@ pub struct TreeVoxel {
     pub voxel_type: VoxelType,
 }
 
+/// Región del mundo que interesa, relativa a la base: solo se generan sus voxels.
+/// Una copa solapa decenas de chunks y cada uno la vuelve a construir.
+#[derive(Clone, Copy)]
+pub struct Clip {
+    pub min: IVec3,
+    pub max: IVec3,
+}
+
+impl Clip {
+    /// Sin recorte: el árbol entero.
+    #[cfg(test)]
+    pub const ALL: Self = Self { min: IVec3::splat(-1000), max: IVec3::splat(1000) };
+}
+
 /// Un segmento de rama: una "vara" de `start` a `end` con grosor `thickness`,
 /// en VOXELS relativos a la base del árbol. Usa floats porque las ramas van en
 /// ángulo (posiciones fraccionarias); se rasteriza a voxels de `Wood`.
@@ -42,21 +56,13 @@ fn project_point_on_segment(p: Vec3, a: Vec3, b: Vec3) -> (f32, f32) {
 /// Rasteriza un segmento a voxels de `Wood`, añadiéndolos a `out`. Recorre la
 /// caja contenedora (expandida por el grosor) y conserva los voxels cuyo centro
 /// queda a <= thickness de la recta del segmento.
-pub fn voxelize_segment(seg: Segment, out: &mut Vec<TreeVoxel>) {
+pub fn voxelize_segment(seg: Segment, clip: Clip, out: &mut Vec<TreeVoxel>) {
     let t = seg.thickness;
     let min = seg.start.min(seg.end) - Vec3::splat(t);
     let max = seg.start.max(seg.end) + Vec3::splat(t);
 
-    let (x0, y0, z0) = (
-        min.x.floor() as i32,
-        min.y.floor() as i32,
-        min.z.floor() as i32,
-    );
-    let (x1, y1, z1) = (
-        max.x.ceil() as i32,
-        max.y.ceil() as i32,
-        max.z.ceil() as i32,
-    );
+    let [x0, y0, z0] = min.floor().as_ivec3().max(clip.min).to_array();
+    let [x1, y1, z1] = max.ceil().as_ivec3().min(clip.max).to_array();
 
     let thickness_sq = t * t;
     for x in x0..=x1 {
@@ -83,22 +89,15 @@ pub fn voxelize_tapered(
     end: Vec3,
     base_thickness: f32,
     tip_thickness: f32,
+    clip: Clip,
     out: &mut Vec<TreeVoxel>,
 ) {
     let max_thick = base_thickness.max(tip_thickness);
     let min = start.min(end) - Vec3::splat(max_thick);
     let max = start.max(end) + Vec3::splat(max_thick);
 
-    let (x0, y0, z0) = (
-        min.x.floor() as i32,
-        min.y.floor() as i32,
-        min.z.floor() as i32,
-    );
-    let (x1, y1, z1) = (
-        max.x.ceil() as i32,
-        max.y.ceil() as i32,
-        max.z.ceil() as i32,
-    );
+    let [x0, y0, z0] = min.floor().as_ivec3().max(clip.min).to_array();
+    let [x1, y1, z1] = max.ceil().as_ivec3().min(clip.max).to_array();
 
     for x in x0..=x1 {
         for y in y0..=y1 {
@@ -129,23 +128,40 @@ pub fn next_rand(state: &mut u32) -> u32 {
     x
 }
 
+/// Real pseudoaleatorio en [0, 1).
+pub fn rand01(rng: &mut u32) -> f32 {
+    (next_rand(rng) % 1000) as f32 / 1000.0
+}
+
+/// Hash de un voxel: las motas no dependen de qué parte del árbol se genere.
+pub fn cell_hash(p: IVec3, seed: u32) -> u32 {
+    let mut h = (p.x as u32).wrapping_mul(0x9e37_79b9) ^ seed;
+    h = (h ^ p.y as u32).wrapping_mul(0x85eb_ca6b);
+    h = (h ^ p.z as u32).wrapping_mul(0xc2b2_ae35);
+    h ^ (h >> 15)
+}
+
 /// Esfera de follaje de radio `radius` centrada en `center` (voxels, float).
 /// Como la copa esférica, pero con centro fraccionario (puntas de rama). El
 /// `leaf_type` deja que cada especie use su propio material (pino/roble/pequeño).
-pub fn add_leaf_blob(center: Vec3, radius: f32, leaf_type: VoxelType, out: &mut Vec<TreeVoxel>) {
+pub fn add_leaf_blob(
+    center: Vec3,
+    radius: f32,
+    leaf_type: VoxelType,
+    clip: Clip,
+    out: &mut Vec<TreeVoxel>,
+) {
     let r = radius.ceil() as i32;
-    let (cx, cy, cz) = (
-        center.x.round() as i32,
-        center.y.round() as i32,
-        center.z.round() as i32,
-    );
+    let c = center.round().as_ivec3();
     let r_sq = radius * radius;
-    for dx in -r..=r {
-        for dy in -r..=r {
-            for dz in -r..=r {
+    let lo = (clip.min - c).max(IVec3::splat(-r));
+    let hi = (clip.max - c).min(IVec3::splat(r));
+    for dx in lo.x..=hi.x {
+        for dy in lo.y..=hi.y {
+            for dz in lo.z..=hi.z {
                 if (dx * dx + dy * dy + dz * dz) as f32 <= r_sq {
                     out.push(TreeVoxel {
-                        offset: IVec3::new(cx + dx, cy + dy, cz + dz),
+                        offset: c + IVec3::new(dx, dy, dz),
                         voxel_type: leaf_type,
                     });
                 }
@@ -167,6 +183,7 @@ mod tests {
                 end: Vec3::new(0.0, 10.0, 0.0),
                 thickness: 0.5,
             },
+            Clip::ALL,
             &mut out,
         );
         assert!(out.iter().all(|v| v.offset.x == 0 && v.offset.z == 0));
