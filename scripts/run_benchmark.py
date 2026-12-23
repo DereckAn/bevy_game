@@ -124,6 +124,38 @@ def warnings_for(conditions, phases):
     return warnings
 
 
+def measure(binary, asset_root, output, label, flags=(0, 0, 0), offscreen=True):
+    """Run the route once, print its summary and return it. Raises when the run is not valid."""
+    env = os.environ.copy()
+    env.pop('BEVY_PROFILE_CSV', None)
+    env['BEVY_ASSET_ROOT'] = str(asset_root.resolve())
+    env.update(BEVY_BENCHMARK='1', BEVY_BENCHMARK_OFFSCREEN=str(int(offscreen)), BEVY_BENCHMARK_CSV=str(output / f'{label}.csv'))
+    for name, value in zip(('FAR', 'TREES', 'VOXELS'), flags):
+        env[f'BEVY_PROFILE_SKIP_{name}'] = str(value)
+    log_path = output / f'{label}.log'
+    with log_path.open('x') as log:
+        exit_code, peak_memory, compiler_ran = run_game([str(binary)], 360, cwd=asset_root, env=env,
+                                                        stdout=log, stderr=subprocess.STDOUT)
+    try:
+        conditions = read_log(log_path.read_text())
+    except RuntimeError as error:
+        raise RuntimeError(f'{label}: {error} (exit code {exit_code}; negative: killed from outside); '
+                           f'inspect {log_path}') from None
+    if exit_code:
+        raise RuntimeError(f'{label} exited with code {exit_code}; inspect {log_path}')
+    conditions.update(power=power_source(), compiler_ran=compiler_ran)
+    phases = summarize(output / f'{label}.csv')
+    warnings = warnings_for(conditions, phases)
+    for phase, stats in phases.items():
+        print(f"  {phase}: median {stats['p50_ms']:.2f} ms, mean {stats['mean_ms']:.2f} ms, p95 {stats['p95_ms']:.2f} ms, "
+              f"over 33 ms {stats['over_33_3_ms_share']:.1%}, queue at end {stats['queued_end']}")
+    print(f"  loaded in {conditions['load_s']:.0f} s, peak memory {peak_memory / 1e9:.1f} GB")
+    for warning in warnings:
+        print(f'  WARNING: {warning}', flush=True)
+    return {'flags': flags, 'conditions': conditions, 'warnings': warnings,
+            'peak_memory_gb': round(peak_memory / 1e9, 2), 'phases': phases}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--suite', action='store_true', help='run baseline, far, trees, voxels, then baseline again')
@@ -144,36 +176,10 @@ def main():
         runs += [('far', (1, 0, 0)), ('trees', (0, 1, 0)), ('voxels', (0, 0, 1)), ('baseline-repeat', (0, 0, 0))]
     report = {'version': 2, 'tracy': args.tracy, 'offscreen': args.offscreen, 'code': code_version(root), 'runs': {}}
     for label, flags in runs:
-        env = os.environ.copy()
-        env.pop('BEVY_PROFILE_CSV', None)
-        env['BEVY_ASSET_ROOT'] = str(args.asset_root.resolve() if args.asset_root else root)
-        env.update(BEVY_BENCHMARK='1', BEVY_BENCHMARK_OFFSCREEN=str(int(args.offscreen)), BEVY_BENCHMARK_CSV=str(output / f'{label}.csv'))
-        for name, value in zip(('FAR', 'TREES', 'VOXELS'), flags):
-            env[f'BEVY_PROFILE_SKIP_{name}'] = str(value)
         print(f'Running {label}; automatic map, warmup and route. Output: {output}', flush=True)
-        with (output / f'{label}.log').open('x') as log:
-            exit_code, peak_memory, compiler_ran = run_game([str(root / 'target/release/bevy_game')], 360, cwd=root,
-                                                            env=env, stdout=log, stderr=subprocess.STDOUT)
-        log_path = output / f'{label}.log'
-        try:
-            conditions = read_log(log_path.read_text())
-        except RuntimeError as error:
-            raise RuntimeError(f'{label}: {error} (exit code {exit_code}; negative: killed from outside); '
-                               f'inspect {log_path}') from None
-        if exit_code:
-            raise RuntimeError(f'{label} exited with code {exit_code}; inspect {log_path}')
-        conditions.update(power=power_source(), compiler_ran=compiler_ran)
-        phases = summarize(output / f'{label}.csv')
-        warnings = warnings_for(conditions, phases)
-        report['runs'][label] = {'flags': flags, 'conditions': conditions, 'warnings': warnings,
-                                 'peak_memory_gb': round(peak_memory / 1e9, 2), 'phases': phases}
+        report['runs'][label] = measure(root / 'target/release/bevy_game', args.asset_root or root, output, label,
+                                        flags, args.offscreen)
         (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
-        for phase, stats in report['runs'][label]['phases'].items():
-            print(f"  {phase}: median {stats['p50_ms']:.2f} ms, mean {stats['mean_ms']:.2f} ms, p95 {stats['p95_ms']:.2f} ms, "
-                  f"over 33 ms {stats['over_33_3_ms_share']:.1%}, queue at end {stats['queued_end']}")
-        print(f"  loaded in {conditions['load_s']:.0f} s, peak memory {peak_memory / 1e9:.1f} GB")
-        for warning in warnings:
-            print(f'  WARNING: {warning}')
     print(f'Completed. Results: {output / "summary.json"}')
 
 
