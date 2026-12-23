@@ -17,7 +17,8 @@ use bevy::{
     prelude::*, tasks::{AsyncComputeTaskPool, Task},
 };
 use futures_lite::future;
-use std::collections::{HashSet, VecDeque};
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Radio de carga de chunks (en chunks, no metros)
 /// Aumentado para incluir chunks LOD distantes
@@ -252,13 +253,19 @@ pub fn teardown_world(
     *load_queue = ChunkLoadQueue::default();
 }
 
-/// Sistema que detecta cuando el jugador se mueve y actualiza la cola de carga
+/// Sistema que detecta cuando el jugador se mueve y actualiza la cola de carga.
+///
+/// Las posiciones Real sin geometría se marcan `EmptyChunk` aquí mismo y no entran
+/// en la cola: son ~2/3 del rango vertical y gastaban `MAX_CHUNKS_PER_FRAME`.
 pub fn update_chunk_load_queue(
+    mut commands: Commands,
     player_query: Query<&Transform, With<Player>>,
-    chunk_map: Res<ChunkMap>,
+    mut chunk_map: ResMut<ChunkMap>,
     mut load_queue: ResMut<ChunkLoadQueue>,
     column_lods: Res<ColumnLods>,
+    world_seed: Res<WorldSeed>,
     world_kind: Res<WorldKind>,
+    voxel_diffs: Res<VoxelDiffs>,
 ) {
     let Ok(player_transform) = player_query.single() else {
         return;
@@ -276,57 +283,69 @@ pub fn update_chunk_load_queue(
 
     let y_range = real_chunk_y_range(*world_kind);
 
-    // OPTIMIZACIÓN: Generar el círculo y encolar lo que falta en UNA sola pasada.
-    // El triple bucle visita cada (cx,cy,cz) exactamente una vez, así que no hay
-    // duplicados que deduplicar: el viejo HashSet de ~64k entradas era puro coste.
-    // Comprobamos chunk_map en el momento y empujamos solo lo que falta cargar.
     let radius_sq = CHUNK_LOAD_RADIUS * CHUNK_LOAD_RADIUS;
     let mut to_load_vec: Vec<(IVec3, ChunkType)> = Vec::new();
+    let mut real_columns: Vec<IVec2> = Vec::new();
 
-    for cy in y_range {
-        // Usar simetría del círculo para reducir cálculos
-        for cx in -CHUNK_LOAD_RADIUS..=CHUNK_LOAD_RADIUS {
-            // Calcular el rango Z válido para este X (usando la ecuación del círculo)
-            let x_sq = cx * cx;
-            if x_sq > radius_sq {
-                continue; // Este X está fuera del círculo
+    // Cada columna del círculo se visita una vez: no hay duplicados que quitar.
+    for cx in -CHUNK_LOAD_RADIUS..=CHUNK_LOAD_RADIUS {
+        // Máximo Z para este X: z² <= r² - x²
+        let max_z = ((radius_sq - cx * cx) as f32).sqrt() as i32;
+
+        for cz in -max_z..=max_z {
+            let column = IVec2::new(player_chunk.x + cx, player_chunk.z + cz);
+            let slot = |y| IVec3::new(column.x, y, column.y);
+            // Mapa finito: no generar nada fuera del límite del mundo
+            if !is_inside_map(chunk_column_center(slot(0))) {
+                continue;
             }
 
-            // Calcular el máximo Z para este X: z² <= r² - x²
-            let max_z_sq = radius_sq - x_sq;
-            let max_z = (max_z_sq as f32).sqrt() as i32;
-
-            // Solo iterar en el rango válido de Z
-            for cz in -max_z..=max_z {
-                let chunk_pos = IVec3::new(player_chunk.x + cx, cy, player_chunk.z + cz);
-                // Mapa finito: no generar nada fuera del límite del mundo
-                if !is_inside_map(chunk_column_center(chunk_pos)) {
-                    continue;
+            let distance_chunks = ((cx * cx + cz * cz) as f32).sqrt() as i32;
+            if ChunkType::from_distance(distance_chunks) == ChunkType::Lod {
+                // Un LOD por COLUMNA, deduplicado contra `ColumnLods` y no contra
+                // `chunk_map` (los LOD no viven ahí).
+                if !column_lods.columns.contains_key(&column) {
+                    to_load_vec.push((slot(0), ChunkType::Lod));
                 }
+                continue;
+            }
 
-                // Distancia horizontal al jugador = (cx, cz) directamente
-                let distance_chunks = ((x_sq + cz * cz) as f32).sqrt() as i32;
+            real_columns.push(column);
+        }
+    }
 
-                match ChunkType::from_distance(distance_chunks) {
-                    ChunkType::Real => {
-                        // Un chunk Real por nivel Y; encola solo lo que falta.
-                        if !chunk_map.chunks.contains_key(&chunk_pos) {
-                            to_load_vec.push((chunk_pos, ChunkType::Real));
-                        }
-                    }
-                    ChunkType::Lod => {
-                        // Un LOD por COLUMNA (heightmap de alturas absolutas): se
-                        // encola en cy=0 y se deduplica contra `ColumnLods`, no
-                        // contra `chunk_map` (los LOD ya no viven ahí).
-                        if cy != 0 {
-                            continue;
-                        }
-                        let column = IVec2::new(chunk_pos.x, chunk_pos.z);
-                        if !column_lods.columns.contains_key(&column) {
-                            to_load_vec.push((chunk_pos, ChunkType::Lod));
-                        }
-                    }
-                }
+    // Con el nivel más alto en el mapa, los vacíos de la columna ya están marcados y
+    // lo que falta es geometría. No vale mirar cualquier nivel: `setup` crea las
+    // columnas del spawn solo hasta y=3.
+    let is_classified = |column: &IVec2| {
+        chunk_map.chunks.contains_key(&IVec3::new(column.x, *y_range.end(), column.y))
+    };
+    // En paralelo: con árboles anchos cada sondeo mira cientos de celdas, y en serie
+    // el frame se atascaba al cruzar de chunk.
+    let extents: HashMap<IVec2, ColumnExtent> = real_columns
+        .iter()
+        .copied()
+        .filter(|column| !is_classified(column))
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .map_init(
+            || TerrainGenerator::new(world_seed.0, *world_kind),
+            |terrain_gen, column| (column, ColumnExtent::probe(column, terrain_gen, world_seed.0)),
+        )
+        .collect();
+
+    for column in real_columns {
+        for chunk_pos in y_range.clone().map(|y| IVec3::new(column.x, y, column.y)) {
+            if chunk_map.chunks.contains_key(&chunk_pos) {
+                continue;
+            }
+            // Un chunk modificado por el jugador se genera siempre.
+            let is_empty = extents.get(&column).is_some_and(|e| !e.has_geometry(chunk_pos.y))
+                && !voxel_diffs.chunks.contains_key(&chunk_pos);
+            if is_empty {
+                chunk_map.chunks.insert(chunk_pos, commands.spawn(EmptyChunk).id());
+            } else {
+                to_load_vec.push((chunk_pos, ChunkType::Real));
             }
         }
     }
@@ -362,9 +381,6 @@ pub fn load_chunks_system(
     let seed = world_seed.0;
     let kind = *world_kind;
 
-    // Generador reutilizado para sondear la altura del terreno (saltar chunks de aire)
-    let mut terrain_gen = TerrainGenerator::new(seed, kind);
-
     // Iniciar generación de hasta MAX_CHUNKS_PER_FRAME chunks por frame
     let chunks_to_load = load_queue.to_load.len().min(MAX_CHUNKS_PER_FRAME);
 
@@ -380,29 +396,6 @@ pub fn load_chunks_system(
                     // Crear entidad placeholder y marcarla como "en generación"
                     let chunk_entity = commands.spawn_empty().id();
                     chunk_map.chunks.insert(chunk_pos, chunk_entity);
-
-                    // Saltar chunks enteramente por encima del terreno: son puro
-                    // aire, sin geometría ni colisión. Se marcan con EmptyChunk
-                    // (siguen en ChunkMap, así no se vuelven a evaluar). NO se
-                    // saltan si el jugador los modificó (tienen diffs).
-                    if !voxel_diffs.chunks.contains_key(&chunk_pos)
-                        && chunk_is_above_terrain(chunk_pos, &mut terrain_gen, seed)
-                    {
-                        commands.entity(chunk_entity).insert(EmptyChunk);
-                        continue;
-                    }
-
-                    // Saltar chunks de piedra PROFUNDA (muy por debajo de la
-                    // superficie local): bajo los picos altos serían decenas de
-                    // chunks sólidos mallados que el jugador casi nunca alcanza.
-                    // Se deja una banda excavable bajo la superficie (ver la
-                    // constante en la función). No se saltan los modificados.
-                    if !voxel_diffs.chunks.contains_key(&chunk_pos)
-                        && chunk_is_below_terrain_floor(chunk_pos, &mut terrain_gen)
-                    {
-                        commands.entity(chunk_entity).insert(EmptyChunk);
-                        continue;
-                    }
 
                     // Copia los diffs de ESTE chunk antes de lanzar la tarea
                     let chunk_diffs = voxel_diffs.chunks.get(&chunk_pos).cloned();
@@ -702,97 +695,62 @@ pub fn build_chunk_collider(chunk: &BaseChunk) -> Option<Collider> {
     (mesh.count_vertices() > 0).then(|| create_terrain_collider(&mesh))
 }
 
-/// ¿El chunk está enteramente por ENCIMA del terreno (puro aire)?
-///
-/// Como la densidad es `altura(x,z) - y` (monótona en Y), un chunk es todo aire
-/// si la altura MÁXIMA del terreno sobre su huella XZ queda por debajo del fondo
-/// del chunk. Muestrea una rejilla 5×5 (la frecuencia del ruido hace innecesario
-/// muestrear más fino sobre 3.2 m) y añade un margen para no saltar un chunk que
-/// apenas roce el terreno.
-fn chunk_is_above_terrain(chunk_pos: IVec3, terrain_gen: &mut TerrainGenerator, seed: i32) -> bool {
-    // Y mundial del fondo del chunk (metros)
-    let chunk_bottom_y = chunk_pos.y as f32 * BASE_CHUNK_SIZE as f32 * VOXEL_SIZE;
-
-    // Manglar: un chunk sobre el terreno pero (parte) bajo el nivel del mar se
-    // llena de agua, así que NO es aire vacío aunque no toque el fondo.
-    if terrain_gen.biome_gen.kind() == WorldKind::Mangrove && chunk_bottom_y < SEA_LEVEL_M {
-        return false;
-    }
-
-    // Margen de seguridad (~5 voxels) contra picos entre muestras, más lo que
-    // asoman el pasto alto y las flores.
-    let margin = 0.5 + crate::vegetation::grass::MAX_GROUND_PLANT_M;
-
-    let step = BASE_CHUNK_SIZE / 4; // 0, 8, 16, 24, 32 → 5 muestras por eje
-    let mut max_height = f32::MIN;
-    let mut sx = 0;
-    while sx <= BASE_CHUNK_SIZE {
-        let mut sz = 0;
-        while sz <= BASE_CHUNK_SIZE {
-            let world_x = (chunk_pos.x * BASE_CHUNK_SIZE as i32 + sx as i32) as f32 * VOXEL_SIZE;
-            let world_z = (chunk_pos.z * BASE_CHUNK_SIZE as i32 + sz as i32) as f32 * VOXEL_SIZE;
-            let h = terrain_gen.biome_gen.generate_height(world_x, world_z);
-            if h > max_height {
-                max_height = h;
-            }
-            sz += step;
-        }
-        sx += step;
-    }
-
-    // Un árbol puede subir desde un chunk inferior hasta este: si alguno llega
-    // aquí, NO lo tratamos como aire (si no, se cortaría el árbol).
-    let chunk_bottom_voxel = chunk_pos.y * BASE_CHUNK_SIZE as i32;
-    if let Some(ceiling) = crate::vegetation::trees::tree_ceiling_for_chunk(
-        chunk_pos,
-        &mut terrain_gen.biome_gen,
-        seed,
-    ) {
-        if ceiling >= chunk_bottom_voxel {
-            return false;
-        }
-    }
-
-    max_height + margin < chunk_bottom_y
-}
-
 /// Profundidad de terreno excavable que se conserva bajo la superficie, en
 /// metros. Los chunks enteramente más profundos que esto se saltan (no se
 /// mallan). Subir = más profundidad para excavar pero más chunks generados.
 const DIGGABLE_DEPTH_M: f32 = 9.6; // ~3 chunks (BASE_CHUNK_SIZE * VOXEL_SIZE = 3.2 m)
 
-/// ¿Está el chunk enteramente MÁS de [`DIGGABLE_DEPTH_M`] bajo la superficie?
-///
-/// Bajo las montañas altas, el rango vertical fijo generaría muchos chunks de
-/// piedra maciza apilados hasta la cima. Esta comprobación (espejo de
-/// `chunk_is_above_terrain`) recorta esa piedra profunda: solo se malla una
-/// banda alrededor de la superficie, así el conteo de chunks es ~constante sin
-/// importar lo alto que sea el bioma.
-///
-/// Usa la superficie MÍNIMA sobre la huella del chunk (conservador: si alguna
-/// esquina es baja, no se salta el chunk).
-fn chunk_is_below_terrain_floor(chunk_pos: IVec3, terrain_gen: &mut TerrainGenerator) -> bool {
-    // Y mundial de la CIMA del chunk (metros).
-    let chunk_top_y = (chunk_pos.y + 1) as f32 * BASE_CHUNK_SIZE as f32 * VOXEL_SIZE;
+/// Alturas del terreno y los árboles sobre la huella de una columna de chunks.
+/// Se sondea una vez por columna y decide qué niveles Y tienen algo que mallar.
+struct ColumnExtent {
+    min_height: f32,
+    max_height: f32,
+    /// Voxel más alto de los árboles que tocan la columna.
+    tree_ceiling: Option<i32>,
+    kind: WorldKind,
+}
 
-    let step = BASE_CHUNK_SIZE / 4; // 5 muestras por eje
-    let mut min_height = f32::MAX;
-    let mut sx = 0;
-    while sx <= BASE_CHUNK_SIZE {
-        let mut sz = 0;
-        while sz <= BASE_CHUNK_SIZE {
-            let world_x = (chunk_pos.x * BASE_CHUNK_SIZE as i32 + sx as i32) as f32 * VOXEL_SIZE;
-            let world_z = (chunk_pos.z * BASE_CHUNK_SIZE as i32 + sz as i32) as f32 * VOXEL_SIZE;
-            let h = terrain_gen.biome_gen.generate_height(world_x, world_z);
-            if h < min_height {
-                min_height = h;
+impl ColumnExtent {
+    /// Muestrea una rejilla 5×5: la frecuencia del ruido hace innecesario muestrear
+    /// más fino sobre 3.2 m.
+    fn probe(column: IVec2, terrain_gen: &mut TerrainGenerator, seed: i32) -> Self {
+        let step = BASE_CHUNK_SIZE / 4; // 0, 8, 16, 24, 32
+        let origin = column * BASE_CHUNK_SIZE as i32;
+        let (mut min_height, mut max_height) = (f32::MAX, f32::MIN);
+        for sx in (0..=BASE_CHUNK_SIZE).step_by(step) {
+            for sz in (0..=BASE_CHUNK_SIZE).step_by(step) {
+                let world_x = (origin.x + sx as i32) as f32 * VOXEL_SIZE;
+                let world_z = (origin.y + sz as i32) as f32 * VOXEL_SIZE;
+                let height = terrain_gen.biome_gen.generate_height(world_x, world_z);
+                min_height = min_height.min(height);
+                max_height = max_height.max(height);
             }
-            sz += step;
         }
-        sx += step;
+        let tree_ceiling = crate::vegetation::trees::tree_ceiling_for_chunk(
+            IVec3::new(column.x, 0, column.y),
+            &mut terrain_gen.biome_gen,
+            seed,
+        );
+        Self { min_height, max_height, tree_ceiling, kind: terrain_gen.biome_gen.kind() }
     }
 
-    chunk_top_y < min_height - DIGGABLE_DEPTH_M
+    /// `false` si el chunk en `chunk_y` es puro aire o piedra a más de
+    /// [`DIGGABLE_DEPTH_M`] bajo la superficie.
+    fn has_geometry(&self, chunk_y: i32) -> bool {
+        let bottom_m = chunk_y as f32 * BASE_CHUNK_SIZE as f32 * VOXEL_SIZE;
+        let top_m = (chunk_y + 1) as f32 * BASE_CHUNK_SIZE as f32 * VOXEL_SIZE;
+
+        // ~5 voxels de margen contra picos entre muestras, más lo que asoman el
+        // pasto alto y las flores.
+        let margin = 0.5 + crate::vegetation::grass::MAX_GROUND_PLANT_M;
+        let has_terrain = self.max_height + margin >= bottom_m;
+        // Manglar: sobre el terreno pero bajo el nivel del mar hay agua.
+        let has_water = self.kind == WorldKind::Mangrove && bottom_m < SEA_LEVEL_M;
+        let has_tree = self.tree_ceiling.is_some_and(|top| top >= chunk_y * BASE_CHUNK_SIZE as i32);
+        let is_too_deep = top_m < self.min_height - DIGGABLE_DEPTH_M;
+
+        (has_terrain || has_water || has_tree) && !is_too_deep
+    }
 }
 
 /// Convierte posición mundial a posición de chunk
@@ -907,6 +865,7 @@ pub fn evict_real_to_lod_system(
     player_query: Query<&Transform, With<Player>>,
     world_seed: Res<WorldSeed>,
     world_kind: Res<WorldKind>,
+    empty_chunks: Query<(), With<EmptyChunk>>,
     mut last_chunk: Local<IVec3>,
 ) {
     let Ok(player_transform) = player_query.single() else {
@@ -962,10 +921,15 @@ pub fn evict_real_to_lod_system(
         }
     }
 
-    // 2) Sacar del mapa YA (para no re-encolar) y despawnear con presupuesto.
+    // 2) Sacar del mapa YA (para no re-encolar) y despawnear con presupuesto. Los
+    // vacíos se despawnean ya: no tienen malla y agotaban el presupuesto.
     for (pos, entity) in to_remove {
         chunk_map.chunks.remove(&pos);
-        load_queue.to_unload.push((pos, entity));
+        if empty_chunks.contains(entity) {
+            commands.entity(entity).despawn();
+        } else {
+            load_queue.to_unload.push((pos, entity));
+        }
     }
 }
 
@@ -984,6 +948,92 @@ mod tests {
         // Columna 780: centro en 2497.6 m (dentro); 781: 2500.8 m (fuera).
         let inside = |x| is_inside_map(chunk_column_center(IVec3::new(x, 0, 0)));
         assert_eq!((inside(780), inside(781), inside(-781), inside(-782)), (true, false, true, false));
+    }
+
+    /// Mundo de benchmark con el jugador en `player_chunk` y la cola ya calculada.
+    fn world_with_updated_queue(player_chunk: IVec3) -> World {
+        let mut world = World::new();
+        world.insert_resource(ChunkMap { chunks: default() });
+        world.insert_resource(ChunkLoadQueue { last_player_chunk: IVec3::MAX, ..default() });
+        world.init_resource::<ColumnLods>();
+        world.init_resource::<VoxelDiffs>();
+        world.insert_resource(WorldSeed::TEST);
+        world.insert_resource(WorldKind::Benchmark);
+        world.spawn((Player::default(), Transform::from_translation(player_chunk.as_vec3() * 3.2 + 1.6)));
+        world.run_system_once(update_chunk_load_queue).unwrap();
+        world
+    }
+
+    fn is_queued(world: &World, pos: IVec3) -> bool {
+        world.resource::<ChunkLoadQueue>().to_load.contains(&(pos, ChunkType::Real))
+    }
+
+    #[test]
+    fn a_sky_slot_is_marked_empty_without_entering_the_queue() {
+        let world = world_with_updated_queue(IVec3::new(0, 1, 0));
+        let sky = IVec3::new(0, 20, 0);
+
+        let entity = world.resource::<ChunkMap>().chunks.get(&sky).copied();
+
+        assert!(entity.is_some_and(|e| world.entity(e).contains::<EmptyChunk>()) && !is_queued(&world, sky));
+    }
+
+    /// Suelo a 2.4 m: el pasto alto llega a 3.4 m y asoma en el chunk y=1 (3.2 m).
+    #[test]
+    fn a_slot_reached_only_by_tall_grass_has_geometry() {
+        let extent = ColumnExtent {
+            min_height: 2.4,
+            max_height: 2.4,
+            tree_ceiling: None,
+            kind: WorldKind::Normal,
+        };
+        assert!(extent.has_geometry(1));
+    }
+
+    #[test]
+    fn a_surface_slot_enters_the_queue() {
+        // El carril está a 4 m: chunk y=1.
+        let world = world_with_updated_queue(IVec3::new(0, 1, 0));
+
+        assert!(is_queued(&world, IVec3::new(0, 1, 0)));
+    }
+
+    #[test]
+    fn a_sky_slot_edited_by_the_player_enters_the_queue() {
+        let mut world = world_with_updated_queue(IVec3::new(0, 1, 0));
+        let edited = IVec3::new(0, 20, 0);
+        world.resource_mut::<ChunkMap>().chunks.clear();
+        world.resource_mut::<VoxelDiffs>().chunks.insert(edited, default());
+        world.resource_mut::<ChunkLoadQueue>().last_player_chunk = IVec3::MAX;
+
+        world.run_system_once(update_chunk_load_queue).unwrap();
+
+        assert!(is_queued(&world, edited));
+    }
+
+    #[test]
+    fn a_sky_slot_above_a_column_created_at_spawn_does_not_enter_the_queue() {
+        let mut world = world_with_updated_queue(IVec3::new(0, 1, 0));
+        let spawn_chunk = world.spawn_empty().id();
+        let mut chunk_map = world.resource_mut::<ChunkMap>();
+        chunk_map.chunks.clear();
+        chunk_map.chunks.insert(IVec3::new(0, 1, 0), spawn_chunk);
+        world.resource_mut::<ChunkLoadQueue>().last_player_chunk = IVec3::MAX;
+
+        world.run_system_once(update_chunk_load_queue).unwrap();
+
+        assert!(!is_queued(&world, IVec3::new(0, 20, 0)));
+    }
+
+    #[test]
+    fn a_surface_slot_still_waiting_stays_queued_after_the_player_moves() {
+        let mut world = world_with_updated_queue(IVec3::new(0, 1, 0));
+        let mut players = world.query_filtered::<&mut Transform, With<Player>>();
+        players.single_mut(&mut world).unwrap().translation.z += 3.2;
+
+        world.run_system_once(update_chunk_load_queue).unwrap();
+
+        assert!(is_queued(&world, IVec3::new(0, 1, 0)));
     }
 
     /// Mundo con un cuerpo dinámico en el origen y dos chunks con collider

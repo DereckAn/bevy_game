@@ -50,7 +50,8 @@ A `.chain()` in [`main.rs`](../src/main.rs) under `GameState::InGame`:
 
 1. **`update_chunk_load_queue`** — on chunk-change, enqueues a Real position per Y
    within `REAL_RADIUS`, and one LOD **column** per (x,z) beyond it (deduped vs
-   `ColumnLods`).
+   `ColumnLods`). Positions with only air or deep stone become `EmptyChunk` here and
+   never enter the queue, so they do not use up the loading budget.
 2. **`load_chunks_system`** — drains the queue (budgeted). Real → async gen task;
    LOD → build synchronously (`spawn_column_lod`) and store in `ColumnLods`.
 3. **`complete_chunk_generation_system`** — integrates finished async Real chunks
@@ -71,7 +72,8 @@ to fight over.
 
 1. Collect every chunk whose column is beyond `REAL_KEEP`.
 2. **First** ensure each such column has a LOD (build it if missing).
-3. **Then** remove the Real chunks from `ChunkMap` and queue them for despawn.
+3. **Then** remove the Real chunks from `ChunkMap` and queue them for despawn
+   (`EmptyChunk` positions are despawned at once: they have no mesh).
 
 The LOD backdrop exists before the Real chunks disappear → no gap.
 
