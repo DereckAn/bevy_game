@@ -5,13 +5,20 @@
 //! Todo es función pura de `(celda, seed)`, así cualquier chunk reconstruye los
 //! mismos árboles → consistentes a través de bordes y regeneraciones.
 
+use super::birch::{birch_reach, birch_template, leafy_bush_template};
 use super::bush::bush_template;
 use super::cactus::{cactus_reach, cactus_template};
 use super::mangrove::mangrove_template;
 use super::oak::oak_template;
 use super::pine::{pine_scale, pine_template};
+use super::props::{
+    barrel_cactus_template, boulder_template, dead_tree_template, fern_template, log_template,
+    spire_template, stump_template,
+};
 use super::realistic_oak::realistic_oak_template;
+use super::voxelize::{Clip, TreeVoxel};
 use super::white_tree::{snowy_pine_template, white_birch_template};
+use super::willow::{willow_reach, willow_template};
 use crate::core::constants::{BASE_CHUNK_SIZE, SEA_LEVEL_M, VOXEL_SIZE};
 use crate::core::WorldKind;
 use crate::voxel::{BaseChunk, BiomeGenerator, VoxelType};
@@ -28,7 +35,13 @@ const TREE_PROBABILITY: f32 = 0.45;
 /// miden hasta ~15 m: bloques más pequeños volverían a cerrar el bosque.
 const NORMAL_TREE_BLOCK: i32 = 8;
 const NORMAL_TREE_CHANCE: f32 = 0.75;
-const NORMAL_BUSH_CHANCE: f32 = 0.04;
+const NORMAL_BUSH_CHANCE: f32 = 0.07;
+
+/// Sauce: árbol singular, como mucho uno por bloque de 48×48 celdas (~58 m), en
+/// un claro de 12 celdas (~14 m, su copa ocupa ~8) sin otros árboles ni rocas.
+const WILLOW_BLOCK: i32 = 48;
+const WILLOW_CHANCE: f32 = 0.6;
+const WILLOW_CLEARING_CELLS: i32 = 12;
 
 /// Desierto: un cactus por bloque de 8×8 celdas (9.6 m).
 const DESERT_CACTUS_BLOCK: i32 = 8;
@@ -38,6 +51,15 @@ const DESERT_BUSH_CHANCE: f32 = 0.03;
 /// Helado: un árbol por bloque de 5×5 celdas (6 m).
 const ICE_TREE_BLOCK: i32 = 5;
 const ICE_TREE_CHANCE: f32 = 0.8;
+const ICE_BUSH_CHANCE: f32 = 0.04;
+
+/// Lado (en celdas) de los parches que agrupan rocas, madera muerta o agujas
+/// (7.2 m): el relleno sale en grupos con claros entre medias, no parejo.
+const PATCH_CELLS: i32 = 6;
+
+/// Distancia (en celdas) al árbol o cactus grande a la que crecen sus helechos
+/// o cactus barril.
+const COMPANION_CELLS: i32 = 2;
 
 /// Lado (en celdas) del bloque que reparte un roble realista. 8 celdas = 96
 /// voxels ≈ 9.6 m ≈ el diámetro de su copa, así las copas se tocan sin fundirse.
@@ -69,6 +91,19 @@ pub enum TreeKind {
     /// Roble con geometría realista (ramas curvas, dominancia apical, copa
     /// perforada por ruido). Ver `realistic_oak.rs`.
     RealisticOak,
+    Boulder,
+    RockSpire,
+    IceSpike,
+    /// Tronco caído: `trunk_height` es su largo, `canopy_radius` su radio.
+    Log,
+    Stump,
+    DeadTree,
+    Fern,
+    BarrelCactus,
+    /// Abedul de copa en cajas (bioma normal), en tres versiones.
+    Birch,
+    LeafyBush,
+    Willow,
 }
 
 /// Un árbol candidato: su columna (x,z) en VOXELS de mundo y su forma.
@@ -99,6 +134,14 @@ impl TreeInstance {
             // Sobreestimar solo mantiene cargado un chunk que quizá esté vacío;
             // subestimar DECAPITA el árbol (el loader lo marcaría como aire).
             TreeKind::RealisticOak => self.trunk_height * 2,
+            TreeKind::Boulder => self.canopy_radius * 5 / 4,
+            TreeKind::RockSpire | TreeKind::IceSpike => self.trunk_height + 1,
+            TreeKind::Log | TreeKind::BarrelCactus => self.canopy_radius * 2,
+            TreeKind::Stump => self.trunk_height,
+            TreeKind::DeadTree => self.trunk_height * 8 / 5, // como el roble
+            TreeKind::Fern => self.canopy_radius,
+            TreeKind::Birch | TreeKind::Willow => self.trunk_height + 1,
+            TreeKind::LeafyBush => self.canopy_radius + 2,
         }
     }
 
@@ -117,10 +160,57 @@ impl TreeInstance {
                 (7.6 * pine_scale(self.trunk_height)).ceil() as i32 + 1
             }
             // Medido: ~0.77× el tronco (400 semillas); 0.85× deja margen.
-            TreeKind::Oak => (self.trunk_height * 17 + 19) / 20,
+            TreeKind::Oak | TreeKind::DeadTree => (self.trunk_height * 17 + 19) / 20,
             TreeKind::WhiteBirch => self.canopy_radius + 2,
             TreeKind::Mangrove => self.canopy_radius + 2,
             TreeKind::RealisticOak => MAX_CANOPY_RADIUS,
+            TreeKind::RockSpire | TreeKind::IceSpike => 6 + self.trunk_height * 3 / 10,
+            TreeKind::Log => self.trunk_height / 2 + self.canopy_radius + 1,
+            TreeKind::Birch => birch_reach(self.trunk_height),
+            TreeKind::Willow => willow_reach(self.trunk_height),
+            TreeKind::Boulder
+            | TreeKind::Stump
+            | TreeKind::Fern
+            | TreeKind::BarrelCactus
+            | TreeKind::LeafyBush => self.canopy_radius + 1,
+        }
+    }
+
+    /// Voxels del árbol relativos a su base. `world` elige los materiales que
+    /// dependen del bioma. Puede devolver voxels fuera de `clip` (las
+    /// especies pequeñas lo ignoran), pero dentro nunca falta ninguno.
+    fn template(&self, world: WorldKind, clip: Clip) -> Vec<TreeVoxel> {
+        let (seed, height, radius) = (self.rng_seed, self.trunk_height, self.canopy_radius);
+        match self.kind {
+            TreeKind::Pine => pine_template(seed, height, clip),
+            TreeKind::Oak => oak_template(seed, height, clip),
+            TreeKind::Bush => {
+                let bush_type = match world {
+                    WorldKind::Desert => VoxelType::DesertBush,
+                    WorldKind::Ice => VoxelType::SnowBush,
+                    _ => VoxelType::Bush,
+                };
+                bush_template(radius, bush_type)
+            }
+            TreeKind::Cactus => cactus_template(seed, height, clip),
+            TreeKind::SnowyPine => snowy_pine_template(seed, height, clip),
+            TreeKind::WhiteBirch => white_birch_template(height, radius, clip),
+            TreeKind::Mangrove => mangrove_template(seed, height, clip),
+            TreeKind::RealisticOak => realistic_oak_template(seed, height, clip.min, clip.max),
+            TreeKind::Boulder => boulder_template(seed, radius),
+            TreeKind::RockSpire => spire_template(seed, height, VoxelType::Stone, clip),
+            TreeKind::IceSpike => spire_template(seed, height, VoxelType::Ice, clip),
+            TreeKind::Log => log_template(seed, height, radius, clip),
+            TreeKind::Stump => stump_template(height, radius),
+            TreeKind::DeadTree => {
+                let wood = if world == WorldKind::Ice { VoxelType::WhiteWood } else { VoxelType::Wood };
+                dead_tree_template(seed, height, wood, clip)
+            }
+            TreeKind::Fern => fern_template(seed, radius),
+            TreeKind::BarrelCactus => barrel_cactus_template(radius, clip),
+            TreeKind::Birch => birch_template(seed, height, clip),
+            TreeKind::LeafyBush => leafy_bush_template(seed, radius, clip),
+            TreeKind::Willow => willow_template(seed, height, clip),
         }
     }
 }
@@ -176,24 +266,71 @@ pub fn tree_in_cell(cell_x: i32, cell_z: i32, seed: i32, kind: WorldKind) -> Opt
     let bushes_on = crate::vegetation::config::ENABLE_BUSHES;
     // Probabilidad propia de la celda (bits 0–11), para lo que no va por bloques.
     let p = (h & 0xfff) as f32 / 0xfff as f32;
+    // Parche de la celda: su tirada decide QUÉ grupo le toca, `p` si sale aquí.
+    let patch = unit(hash_cell(
+        cell_x.div_euclid(PATCH_CELLS),
+        cell_z.div_euclid(PATCH_CELLS),
+        seed ^ 0x1f83_d9ab,
+    ));
+    // Rocas de 0.6 a 3 m de ancho; el cuadrado hace que abunden las pequeñas.
+    let boulder = || tree(TreeKind::Boulder, 0, 3 + (unit(h2 >> 16).powi(2) * 12.0) as i32, h2);
+    let dead_tree = || tree(TreeKind::DeadTree, 30 + ((h2 >> 8) % 20) as i32, 0, h2); // ~4–7 m
 
     // Normal: árboles grandes separados (uno por bloque) y arbustos sueltos que
     // se atraviesan. Sin arbolitos: llenaban el suelo de troncos.
     if kind == WorldKind::Normal {
+        if let Some(willow) = nearest_block_pick(
+            cell_x,
+            cell_z,
+            WILLOW_BLOCK,
+            seed ^ 0x3956_c25b,
+            WILLOW_CHANCE,
+            WILLOW_CLEARING_CELLS,
+        ) {
+            return if willow == IVec2::new(cell_x, cell_z) && trees_on {
+                tree(TreeKind::Willow, 120 + ((h2 >> 8) % 23) as i32, 0, h2) // 12–14 m
+            } else if bushes_on && p < 0.10 {
+                tree(TreeKind::Fern, 0, 4 + ((h2 >> 8) % 3) as i32, h2)
+            } else {
+                None
+            };
+        }
         if let Some(hb) = block_pick(cell_x, cell_z, NORMAL_TREE_BLOCK, seed ^ 0x6a09_e667) {
             if !trees_on || unit(hb >> 16) > NORMAL_TREE_CHANCE {
                 return None;
             }
-            return if hb & 1 == 0 {
-                tree(TreeKind::Pine, 120 + ((h2 >> 8) % 51) as i32, 0, h2) // 12–17 m
-            } else {
-                tree(TreeKind::Oak, 70 + ((h2 >> 8) % 31) as i32, 0, h2) // ~10–15 m
+            return match h2 % 3 {
+                0 => tree(TreeKind::Pine, 120 + ((h2 >> 8) % 51) as i32, 0, h2), // 12–17 m
+                1 => tree(TreeKind::Oak, 70 + ((h2 >> 8) % 31) as i32, 0, h2),   // ~10–15 m
+                _ => tree(TreeKind::Birch, 80 + ((h2 >> 8) % 46) as i32, 0, h2), // 8–12.5 m
             };
         }
-        if !bushes_on || p > NORMAL_BUSH_CHANCE {
-            return None;
+        if is_beside_block_pick(cell_x, cell_z, NORMAL_TREE_BLOCK, seed ^ 0x6a09_e667, NORMAL_TREE_CHANCE) {
+            if !bushes_on || p > 0.25 {
+                return None;
+            }
+            return tree(TreeKind::Fern, 0, 4 + ((h2 >> 8) % 3) as i32, h2); // 4..=6
         }
-        return tree(TreeKind::Bush, 0, 3 + ((h2 >> 8) % 3) as i32, h2); // 3..=5
+        return match patch {
+            x if x < 0.10 => (p < 0.14).then(boulder).flatten(),
+            x if x < 0.22 => {
+                if !trees_on || p > 0.05 {
+                    None
+                } else if h2 & 1 == 0 {
+                    tree(TreeKind::Log, 16 + ((h2 >> 8) % 19) as i32, 2 + ((h2 >> 16) & 1) as i32, h2)
+                } else {
+                    tree(TreeKind::Stump, 4 + ((h2 >> 8) % 5) as i32, 4 + ((h2 >> 16) % 3) as i32, h2)
+                }
+            }
+            _ if bushes_on && p < NORMAL_BUSH_CHANCE => {
+                if h2 & 1 == 0 {
+                    tree(TreeKind::Bush, 0, 3 + ((h2 >> 8) % 3) as i32, h2) // 3..=5
+                } else {
+                    tree(TreeKind::LeafyBush, 0, 7 + ((h2 >> 8) % 5) as i32, h2) // 7..=11
+                }
+            }
+            _ => (p > 0.997).then(boulder).flatten(), // rocas sueltas
+        };
     }
 
     // Desierto: cactus grandes separados y arbustos sueltos.
@@ -204,15 +341,38 @@ pub fn tree_in_cell(cell_x: i32, cell_z: i32, seed: i32, kind: WorldKind) -> Opt
             }
             return tree(TreeKind::Cactus, 40 + ((h2 >> 8) % 31) as i32, 0, h2); // 4–7 m
         }
-        if !bushes_on || p > DESERT_BUSH_CHANCE {
-            return None;
+        if is_beside_block_pick(cell_x, cell_z, DESERT_CACTUS_BLOCK, seed ^ 0x3c6e_f372, DESERT_CACTUS_CHANCE) {
+            if !trees_on || p > 0.12 {
+                return None;
+            }
+            return tree(TreeKind::BarrelCactus, 0, 2 + ((h2 >> 8) % 3) as i32, h2); // 2..=4
         }
-        return tree(TreeKind::Bush, 0, 5 + ((h2 >> 8) % 4) as i32, h2); // 5..=8
+        return match patch {
+            x if x < 0.04 => {
+                (p < 0.05).then(|| tree(TreeKind::RockSpire, 30 + ((h2 >> 8) % 31) as i32, 0, h2)).flatten() // 3–6 m
+            }
+            x if x < 0.14 => (p < 0.12).then(boulder).flatten(),
+            _ if bushes_on && p < DESERT_BUSH_CHANCE => {
+                tree(TreeKind::Bush, 0, 5 + ((h2 >> 8) % 4) as i32, h2) // 5..=8
+            }
+            _ => (trees_on && p > 0.998).then(dead_tree).flatten(),
+        };
     }
 
     // Helado: pinos nevados y abedules blancos, uno por bloque.
     if kind == WorldKind::Ice {
-        let hb = block_pick(cell_x, cell_z, ICE_TREE_BLOCK, seed ^ 0x254f_f53a)?;
+        let Some(hb) = block_pick(cell_x, cell_z, ICE_TREE_BLOCK, seed ^ 0x254f_f53a) else {
+            return match patch {
+                x if x < 0.06 => {
+                    (p < 0.12).then(|| tree(TreeKind::IceSpike, 10 + ((h2 >> 8) % 26) as i32, 0, h2)).flatten() // 1–3.5 m
+                }
+                x if x < 0.16 => (p < 0.12).then(boulder).flatten(),
+                _ if bushes_on && p < ICE_BUSH_CHANCE => {
+                    tree(TreeKind::Bush, 0, 4 + ((h2 >> 8) % 3) as i32, h2) // 4..=6
+                }
+                _ => (trees_on && p > 0.998).then(dead_tree).flatten(),
+            };
+        };
         if !trees_on || unit(hb >> 16) > ICE_TREE_CHANCE {
             return None;
         }
@@ -261,11 +421,49 @@ pub fn tree_in_cell(cell_x: i32, cell_z: i32, seed: i32, kind: WorldKind) -> Opt
 /// (sin su primera fila/columna), así dos árboles de bloques vecinos quedan
 /// separados al menos una celda entera.
 fn block_pick(cell_x: i32, cell_z: i32, block: i32, seed: i32) -> Option<u32> {
-    let hb = hash_cell(cell_x.div_euclid(block), cell_z.div_euclid(block), seed);
+    let cell = IVec2::new(cell_x, cell_z);
+    let (pick, hb) = pick_in_block(cell.div_euclid(IVec2::splat(block)), block, seed);
+    (cell == pick).then_some(hb)
+}
+
+/// Celda elegida del bloque número `index`, y su hash.
+fn pick_in_block(index: IVec2, block: i32, seed: i32) -> (IVec2, u32) {
+    let hb = hash_cell(index.x, index.y, seed);
     let inner = (block - 1) as u32;
-    let pick_x = 1 + (hb % inner) as i32;
-    let pick_z = 1 + ((hb >> 8) % inner) as i32;
-    (cell_x.rem_euclid(block) == pick_x && cell_z.rem_euclid(block) == pick_z).then_some(hb)
+    let pick = IVec2::new(1 + (hb % inner) as i32, 1 + ((hb >> 8) % inner) as i32);
+    (index * block + pick, hb)
+}
+
+/// Celda elegida (con árbol, según `chance`) a `radius` celdas o menos, si la
+/// hay. Mira el bloque propio y los ocho vecinos: `radius` debe ser < `block`.
+fn nearest_block_pick(
+    cell_x: i32,
+    cell_z: i32,
+    block: i32,
+    seed: i32,
+    chance: f32,
+    radius: i32,
+) -> Option<IVec2> {
+    let cell = IVec2::new(cell_x, cell_z);
+    let index = cell.div_euclid(IVec2::splat(block));
+    (0..9)
+        .map(|i| pick_in_block(index + IVec2::new(i % 3 - 1, i / 3 - 1), block, seed))
+        .filter(|(_, hb)| unit(hb >> 16) <= chance)
+        .map(|(pick, _)| pick)
+        .filter(|pick| pick.distance_squared(cell) <= radius * radius)
+        .min_by_key(|pick| pick.distance_squared(cell))
+}
+
+/// ¿Está la celda junto al árbol de su bloque (y ese árbol existe)? Ahí crecen
+/// sus acompañantes. `seed` y `chance` son los mismos que plantan el árbol.
+fn is_beside_block_pick(cell_x: i32, cell_z: i32, block: i32, seed: i32, chance: f32) -> bool {
+    let near = -COMPANION_CELLS..=COMPANION_CELLS;
+    near.clone().any(|dx| {
+        near.clone().any(|dz| {
+            block_pick(cell_x + dx, cell_z + dz, block, seed)
+                .is_some_and(|hb| unit(hb >> 16) <= chance)
+        })
+    })
 }
 
 /// 16 bits del hash → [0, 1].
@@ -348,30 +546,8 @@ pub fn place_trees(chunk: &mut BaseChunk, biome: &mut BiomeGenerator, seed: i32)
             // Base = el voxel justo SOBRE el suelo (donde arranca el tronco).
             let base = IVec3::new(tree.world_x, surface_voxel_y + 1, tree.world_z);
 
-            let template = match tree.kind {
-                TreeKind::Pine => pine_template(tree.rng_seed, tree.trunk_height),
-                TreeKind::Oak => oak_template(tree.rng_seed, tree.trunk_height),
-                TreeKind::Bush => {
-                    let bush_type = if kind == WorldKind::Desert {
-                        VoxelType::DesertBush
-                    } else {
-                        VoxelType::Bush
-                    };
-                    bush_template(tree.canopy_radius, bush_type)
-                }
-                TreeKind::Cactus => cactus_template(tree.rng_seed, tree.trunk_height),
-                TreeKind::SnowyPine => snowy_pine_template(tree.rng_seed, tree.trunk_height),
-                TreeKind::WhiteBirch => white_birch_template(tree.trunk_height, tree.canopy_radius),
-                TreeKind::Mangrove => mangrove_template(tree.rng_seed, tree.trunk_height),
-                // Se genera ya RECORTADO a este chunk: su copa solapa ~22 chunks y
-                // construirla entera cada vez serían ~16k voxels para tirar el 95%.
-                TreeKind::RealisticOak => realistic_oak_template(
-                    tree.rng_seed,
-                    tree.trunk_height,
-                    origin - base,
-                    origin + IVec3::splat(n - 1) - base,
-                ),
-            };
+            let clip = Clip { min: origin - base, max: origin + IVec3::splat(n - 1) - base };
+            let template = tree.template(kind, clip);
             for tv in template {
                 let world = base + tv.offset;
                 let local = world - origin;
@@ -486,19 +662,10 @@ mod tests {
             .flat_map(|&kind| {
                 (-60..60).flat_map(move |cx| (-60..60).filter_map(move |cz| tree_in_cell(cx, cz, 99, kind)))
             })
-            .filter(|t| t.kind != TreeKind::RealisticOak) // se genera recortado al chunk
+            .chain(willows())
             .filter(|t| {
                 let reach = t.canopy_reach();
-                let template = match t.kind {
-                    TreeKind::Pine => pine_template(t.rng_seed, t.trunk_height),
-                    TreeKind::Oak => oak_template(t.rng_seed, t.trunk_height),
-                    TreeKind::Bush => bush_template(t.canopy_radius, VoxelType::Bush),
-                    TreeKind::Cactus => cactus_template(t.rng_seed, t.trunk_height),
-                    TreeKind::SnowyPine => snowy_pine_template(t.rng_seed, t.trunk_height),
-                    TreeKind::WhiteBirch => white_birch_template(t.trunk_height, t.canopy_radius),
-                    TreeKind::Mangrove => mangrove_template(t.rng_seed, t.trunk_height),
-                    TreeKind::RealisticOak => unreachable!(),
-                };
+                let template = t.template(WorldKind::Normal, Clip::ALL);
                 reach > MAX_CANOPY_RADIUS
                     || template.iter().any(|v| {
                         v.offset.x.abs() > reach || v.offset.z.abs() > reach || v.offset.y > t.height()
@@ -506,6 +673,51 @@ mod tests {
             })
             .count();
         assert_eq!(outside, 0);
+    }
+
+    /// Sauces del mundo normal: demasiado raros para salir en el mapa de pruebas.
+    fn willows() -> impl Iterator<Item = TreeInstance> {
+        (-150..150)
+            .flat_map(|cx| (-150..150).map(move |cz| (cx, cz)))
+            .filter_map(|(cx, cz)| tree_in_cell(cx, cz, 99, WorldKind::Normal))
+            .filter(|t| t.kind == TreeKind::Willow)
+    }
+
+    #[test]
+    fn willows_are_rare_landmarks() {
+        // 300×300 celdas = 360×360 m, unos 39 bloques al 60 %.
+        assert!((12..=35).contains(&willows().count()));
+    }
+
+    /// Cada chunk genera solo su trozo de árbol: tiene que ser idéntico al que
+    /// saldría de generar el árbol entero, en todas las especies.
+    #[test]
+    fn clipped_templates_match_the_whole_tree() {
+        // Lo que queda al estampar: el primer voxel de cada celda del recorte.
+        let stamp = |voxels: Vec<TreeVoxel>, clip: Clip| {
+            let mut cells = std::collections::HashMap::new();
+            for v in voxels {
+                if v.offset.cmpge(clip.min).all() && v.offset.cmple(clip.max).all() {
+                    cells.entry(v.offset).or_insert(v.voxel_type as u8);
+                }
+            }
+            cells
+        };
+        let mut seen = Vec::new();
+        let trees = (-40..40)
+            .flat_map(|cx| (-40..40).map(move |cz| (cx, cz)))
+            .filter_map(|(cx, cz)| tree_in_cell(cx, cz, WorldSeed::TEST.0, WorldKind::Test))
+            .chain(willows())
+            .filter(|t| !seen.contains(&t.kind) && { seen.push(t.kind); true });
+        let different = trees
+            .filter(|t| {
+                let corner = IVec3::new(-20, t.height() / 2 - 16, -13);
+                let clip = Clip { min: corner, max: corner + IVec3::splat(31) };
+                stamp(t.template(WorldKind::Test, clip), clip)
+                    != stamp(t.template(WorldKind::Test, Clip::ALL), clip)
+            })
+            .count();
+        assert_eq!(different, 0);
     }
 
     /// El mapa de pruebas debe mezclar las especies de los 4 mundos.
@@ -525,6 +737,16 @@ mod tests {
             TreeKind::WhiteBirch,
             TreeKind::Mangrove,
             TreeKind::RealisticOak,
+            TreeKind::Boulder,
+            TreeKind::RockSpire,
+            TreeKind::IceSpike,
+            TreeKind::Log,
+            TreeKind::Stump,
+            TreeKind::DeadTree,
+            TreeKind::Fern,
+            TreeKind::BarrelCactus,
+            TreeKind::Birch,
+            TreeKind::LeafyBush,
         ];
         assert!(all.iter().all(|kind| trees.contains(kind)));
     }

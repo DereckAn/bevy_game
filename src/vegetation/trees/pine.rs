@@ -2,7 +2,7 @@
 //! hacia la cima (silueta cónica), con mechones de hojas en las puntas.
 
 use super::voxelize::{
-    add_leaf_blob, next_rand, voxelize_segment, voxelize_tapered, Segment, TreeVoxel,
+    add_leaf_blob, next_rand, voxelize_segment, voxelize_tapered, Clip, Segment, TreeVoxel,
 };
 use crate::voxel::VoxelType;
 use bevy::prelude::*;
@@ -10,7 +10,7 @@ use std::f32::consts::{PI, TAU};
 
 /// Genera un PINO. `rng_seed` (del hash de la celda) hace que cada pino varíe
 /// pero sea reproducible. Pura: mismo `rng_seed` + `trunk_height` → mismos voxels.
-pub fn pine_template(rng_seed: u32, trunk_height: i32) -> Vec<TreeVoxel> {
+pub fn pine_template(rng_seed: u32, trunk_height: i32, clip: Clip) -> Vec<TreeVoxel> {
     let mut voxels: Vec<TreeVoxel> = Vec::new();
     let mut leaf_centers: Vec<(Vec3, f32)> = Vec::new();
     let mut rng = rng_seed | 1; // evitar estado 0 (xorshift se queda atascado en 0)
@@ -28,6 +28,7 @@ pub fn pine_template(rng_seed: u32, trunk_height: i32) -> Vec<TreeVoxel> {
         Vec3::new(0.0, h, 0.0),
         base_thickness,
         tip_thickness,
+        clip,
         &mut voxels,
     );
 
@@ -51,6 +52,7 @@ pub fn pine_template(rng_seed: u32, trunk_height: i32) -> Vec<TreeVoxel> {
                     end,
                     thickness: 0.5 * s,
                 },
+                clip,
                 &mut voxels,
             );
             leaf_centers.push((end, (1.3 + (1.0 - up) * 1.0) * s)); // copa más ancha abajo
@@ -63,7 +65,7 @@ pub fn pine_template(rng_seed: u32, trunk_height: i32) -> Vec<TreeVoxel> {
     // 4. Hojas DESPUÉS de la madera. Al estampar (solo sobre aire), la madera gana
     //    los solapes (tronco/ramas visibles) y las hojas rellenan alrededor.
     for (center, radius) in leaf_centers {
-        add_leaf_blob(center, radius, VoxelType::PineNeedles, &mut voxels);
+        add_leaf_blob(center, radius, VoxelType::PineNeedles, clip, &mut voxels);
     }
 
     // El tronco/ramas se rasterizan como `Wood` (helper compartido con el roble);
@@ -89,7 +91,7 @@ mod tests {
 
     #[test]
     fn pine_has_wood_near_the_top_of_its_trunk() {
-        let voxels = pine_template(12345, 20);
+        let voxels = pine_template(12345, 20, Clip::ALL);
         assert!(voxels
             .iter()
             .any(|v| v.voxel_type == VoxelType::PineWood && v.offset.y >= 18));

@@ -34,8 +34,16 @@ pub const LEAVES_COLOR: [f32; 3] = [0.2, 0.8, 0.2];
 /// Acículas de los pinos (verde oscuro).
 pub const PINE_COLOR: [f32; 3] = [0.08, 0.30, 0.12];
 
-/// Hojas de los árboles pequeños (verde más claro).
-pub const SMALL_LEAVES_COLOR: [f32; 3] = [0.45, 0.80, 0.35];
+/// Abedul: tronco blanco, bandas de corteza, copa verde claro y su base en sombra.
+pub const BIRCH_WOOD_COLOR: [f32; 3] = [0.90, 0.88, 0.85];
+pub const BIRCH_BARK_COLOR: [f32; 3] = [0.24, 0.20, 0.18];
+pub const BIRCH_LEAVES_COLOR: [f32; 3] = [0.46, 0.76, 0.28];
+pub const BIRCH_LEAVES_DARK_COLOR: [f32; 3] = [0.18, 0.52, 0.18];
+
+/// Sauce: verde vivo arriba, verde azulado en las puntas que cuelgan.
+pub const WILLOW_LEAVES_COLOR: [f32; 3] = [0.54, 0.77, 0.16];
+pub const WILLOW_LEAVES_MID_COLOR: [f32; 3] = [0.29, 0.60, 0.24];
+pub const WILLOW_LEAVES_DEEP_COLOR: [f32; 3] = [0.13, 0.47, 0.35];
 
 /// Tufos de pasto.
 pub const GRASS_COLOR: [f32; 3] = [0.20, 0.55, 0.15];
@@ -83,3 +91,20 @@ pub const MANGROVE_WOOD_COLOR: [f32; 3] = [0.337, 0.271, 0.204];
 
 /// Copa del mangle: verde vivo.
 pub const MANGROVE_LEAVES_COLOR: [f32; 3] = [0.235, 0.522, 0.196];
+
+// Relleno del suelo entre árboles.
+
+/// Helechos: verde fresco, más claro que los arbustos.
+pub const FERN_COLOR: [f32; 3] = [0.22, 0.48, 0.14];
+
+/// Flores rojas (amapolas).
+pub const RED_FLOWER_COLOR: [f32; 3] = [0.82, 0.14, 0.12];
+
+/// Flores amarillas.
+pub const YELLOW_FLOWER_COLOR: [f32; 3] = [0.95, 0.78, 0.15];
+
+/// Flores violetas.
+pub const VIOLET_FLOWER_COLOR: [f32; 3] = [0.52, 0.30, 0.78];
+
+/// Arbustos nevados: entre la nieve y las copas heladas.
+pub const SNOW_BUSH_COLOR: [f32; 3] = [0.640, 0.710, 0.780];

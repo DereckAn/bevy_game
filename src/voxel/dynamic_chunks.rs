@@ -119,9 +119,9 @@ impl BaseChunk {
             place_trees(self, &mut terrain_gen.biome_gen, seed);
         }
 
-        // Paso 4: pasto denso (follaje atravesable) sobre las columnas de pasto.
+        // Paso 4: pasto y flores (atravesables) sobre las columnas de suelo.
         if crate::vegetation::config::ENABLE_GRASS {
-            crate::vegetation::grass::place_grass(self, seed, kind);
+            crate::vegetation::grass::place_grass(self, |x, z| heightmap[x + z * grid], seed, kind);
         }
     }
 }

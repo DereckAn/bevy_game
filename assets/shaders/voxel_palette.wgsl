@@ -15,7 +15,7 @@ const VOXEL_SIZE: f32 = 0.1; // = core::constants::VOXEL_SIZE
 // Hardcodeado aquí (no un uniform) porque el StandardMaterial bindless de Bevy
 // 0.17 descarta bindings de extensión en el grupo 2.
 // ESPEJO de `src/voxel/palette.rs::palette_of` — mantener en sync.
-var<private> SPREADS: array<vec4<f32>, 24> = array<vec4<f32>, 24>(
+var<private> SPREADS: array<vec4<f32>, 35> = array<vec4<f32>, 35>(
     vec4<f32>(0.0, 0.0, 0.0, 0.0),   // 0  Air
     vec4<f32>(0.80, 1.20, 4.0, 0.0), // 1  Dirt
     vec4<f32>(0.60, 1.35, 6.0, 0.0), // 2  Stone
@@ -27,7 +27,7 @@ var<private> SPREADS: array<vec4<f32>, 24> = array<vec4<f32>, 24>(
     vec4<f32>(0.0, 0.0, 0.0, 0.0),   // 8  Foliage
     vec4<f32>(0.80, 1.20, 4.0, 0.0), // 9  Bush
     vec4<f32>(0.80, 1.15, 4.0, 0.0), // 10 PineNeedles
-    vec4<f32>(0.80, 1.15, 4.0, 0.0), // 11 SmallLeaves
+    vec4<f32>(0.94, 1.06, 4.0, 0.0), // 11 BirchLeaves
     vec4<f32>(0.70, 1.25, 5.0, 0.0), // 12 PineWood
     vec4<f32>(0.80, 1.20, 4.0, 0.0), // 13 Cactus
     vec4<f32>(0.60, 1.20, 5.0, 0.0), // 14 DesertGrass
@@ -40,6 +40,17 @@ var<private> SPREADS: array<vec4<f32>, 24> = array<vec4<f32>, 24>(
     vec4<f32>(0.80, 1.20, 4.0, 0.0), // 21 Mud
     vec4<f32>(0.70, 1.25, 5.0, 0.0), // 22 MangroveWood
     vec4<f32>(0.80, 1.15, 4.0, 0.0), // 23 MangroveLeaves
+    vec4<f32>(0.75, 1.20, 4.0, 0.0), // 24 Fern
+    vec4<f32>(0.85, 1.15, 4.0, 0.0), // 25 RedFlower
+    vec4<f32>(0.85, 1.10, 4.0, 0.0), // 26 YellowFlower
+    vec4<f32>(0.85, 1.15, 4.0, 0.0), // 27 VioletFlower
+    vec4<f32>(0.85, 1.12, 4.0, 0.0), // 28 SnowBush
+    vec4<f32>(0.92, 1.05, 4.0, 0.0), // 29 BirchWood
+    vec4<f32>(0.85, 1.15, 4.0, 0.0), // 30 BirchBark
+    vec4<f32>(0.94, 1.06, 4.0, 0.0), // 31 BirchLeavesDark
+    vec4<f32>(0.88, 1.12, 4.0, 0.0), // 32 WillowLeaves
+    vec4<f32>(0.88, 1.12, 4.0, 0.0), // 33 WillowLeavesMid
+    vec4<f32>(0.88, 1.12, 4.0, 0.0), // 34 WillowLeavesDeep
 );
 
 fn hash01(x: i32, z: i32) -> f32 {
@@ -114,7 +125,7 @@ fn voxel_cell(world_position: vec3<f32>, world_normal: vec3<f32>) -> vec3<f32> {
 // Color de un voxel: `base` (RGB lineal; blanco × sombreado para el pasto) con
 // el tono de la celda según su material `id`.
 fn palette_color(base: vec3<f32>, id: u32, cell: vec3<f32>) -> vec3<f32> {
-    let spread = SPREADS[min(id, 23u)]; // (dark_mul, light_mul, steps, 0)
+    let spread = SPREADS[min(id, 34u)]; // (dark_mul, light_mul, steps, 0)
     let steps = u32(spread.z);
     if (id == GRASS_ID) {
         return base * grass_color(cell);

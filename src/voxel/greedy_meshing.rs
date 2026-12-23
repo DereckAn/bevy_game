@@ -197,7 +197,7 @@ pub fn greedy_mesh_with_borders(
     let mut planes = vec![[0u32; BASE_CHUNK_SIZE]; BASE_CHUNK_SIZE * VOXEL_TYPE_COUNT];
     // Bit t de `used[d]` = el plano (d, material t) tiene caras: evita recorrer
     // los 24 planos vacíos de cada capa.
-    let mut used = [0u32; BASE_CHUNK_SIZE];
+    let mut used = [0u64; BASE_CHUNK_SIZE];
 
     for axis in 0..3 {
         for direction in [1, -1] {
@@ -309,7 +309,7 @@ fn collect_face_planes(
     axis: usize,
     direction: i32,
     planes: &mut [[u32; BASE_CHUNK_SIZE]],
-    used: &mut [u32; BASE_CHUNK_SIZE],
+    used: &mut [u64; BASE_CHUNK_SIZE],
 ) {
     const N: usize = BASE_CHUNK_SIZE;
     let u = (axis + 1) % 3;
@@ -337,7 +337,7 @@ fn collect_face_planes(
                 pos[v] = j;
                 let t = chunk.voxel_types[pos[0]][pos[1]][pos[2]] as usize;
                 planes[d * VOXEL_TYPE_COUNT + t][j] |= 1 << i;
-                used[d] |= 1 << t;
+                used[d] |= 1u64 << t;
             }
         }
     }

@@ -62,8 +62,14 @@ fn voxel_icon(voxel: VoxelType) -> &'static str {
         VoxelType::Stone => "stone",
         VoxelType::Metal => "metal",
         VoxelType::Sand => "sand",
-        VoxelType::Wood | VoxelType::PineWood => "wood",
-        VoxelType::Leaves | VoxelType::PineNeedles | VoxelType::SmallLeaves => "leaves",
+        VoxelType::Wood | VoxelType::PineWood | VoxelType::BirchWood | VoxelType::BirchBark => "wood",
+        VoxelType::Leaves
+        | VoxelType::PineNeedles
+        | VoxelType::BirchLeaves
+        | VoxelType::BirchLeavesDark
+        | VoxelType::WillowLeaves
+        | VoxelType::WillowLeavesMid
+        | VoxelType::WillowLeavesDeep => "leaves",
         _ => "default",
     }
 }
