@@ -720,8 +720,10 @@ impl ColumnExtent {
         let bottom_m = chunk_y as f32 * BASE_CHUNK_SIZE as f32 * VOXEL_SIZE;
         let top_m = (chunk_y + 1) as f32 * BASE_CHUNK_SIZE as f32 * VOXEL_SIZE;
 
-        // ~5 voxels de margen contra picos entre muestras.
-        let has_terrain = self.max_height + 0.5 >= bottom_m;
+        // ~5 voxels de margen contra picos entre muestras, más lo que asoman el
+        // pasto alto y las flores.
+        let margin = 0.5 + crate::vegetation::grass::MAX_GROUND_PLANT_M;
+        let has_terrain = self.max_height + margin >= bottom_m;
         // Manglar: sobre el terreno pero bajo el nivel del mar hay agua.
         let has_water = self.kind == WorldKind::Mangrove && bottom_m < SEA_LEVEL_M;
         let has_tree = self.tree_ceiling.is_some_and(|top| top >= chunk_y * BASE_CHUNK_SIZE as i32);
@@ -746,13 +748,14 @@ fn world_pos_to_chunk_pos(world_pos: Vec3) -> IVec3 {
 /// `BaseChunk` mallado o `EmptyChunk`; el terreno lejano usa eso para saber
 /// cuándo una columna está completa.
 pub fn real_chunk_y_range(kind: WorldKind) -> std::ops::RangeInclusive<i32> {
-    // -1 hasta +4 chunks (mejor rendimiento). El desierto tiene dunas más altas
-    // (~19.5 m), así que sube el techo para no recortarlas plano.
+    // Techo = suelo más alto + árbol más alto, en chunks de 3.2 m. Medido:
+    // normal ~10.6 m de suelo + pinos de hasta ~17.7 m (≈28.3 m → y=8);
+    // desierto ~18 m de dunas + cactus de ~7 m (≈25 m → y=7). Uno de margen.
     let y_max = match kind {
-        WorldKind::Desert => 6,
-        WorldKind::Normal => 4,
-        // Montañas heladas muy altas (~60 m): sube el techo para no recortar picos.
-        WorldKind::Ice | WorldKind::Test | WorldKind::Benchmark => 20,
+        WorldKind::Desert => 8,
+        WorldKind::Normal => 9,
+        // Montañas heladas: ~55.9 m de suelo + pinos de ~17.7 m (≈73.6 m → y=22).
+        WorldKind::Ice | WorldKind::Test | WorldKind::Benchmark => 23,
         // Manglar: los islotes son bajos (~2.5 m) pero los robles realistas de la
         // tierra seca llegan a ~10 m, así que su copa cae en el chunk y=4. Con
         // techo 3 saldrían decapitados en plano a y=127 voxels.
@@ -953,6 +956,18 @@ mod tests {
         let entity = world.resource::<ChunkMap>().chunks.get(&sky).copied();
 
         assert!(entity.is_some_and(|e| world.entity(e).contains::<EmptyChunk>()) && !is_queued(&world, sky));
+    }
+
+    /// Suelo a 2.4 m: el pasto alto llega a 3.4 m y asoma en el chunk y=1 (3.2 m).
+    #[test]
+    fn a_slot_reached_only_by_tall_grass_has_geometry() {
+        let extent = ColumnExtent {
+            min_height: 2.4,
+            max_height: 2.4,
+            tree_ceiling: None,
+            kind: WorldKind::Normal,
+        };
+        assert!(extent.has_geometry(1));
     }
 
     #[test]

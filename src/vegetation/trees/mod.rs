@@ -6,13 +6,14 @@
 mod bush;
 mod cactus;
 mod mangrove;
-mod oak;
+mod organic;
 mod pine;
 mod placement;
+mod props;
 mod realistic_oak;
-mod small;
 mod voxelize;
 mod white_tree;
+mod willow;
 
 // API pública del módulo (los paths `crate::vegetation::trees::*` siguen válidos).
 pub use placement::{

@@ -70,8 +70,16 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 - **Archivos**: `src/voxel/palette_material.rs`, `assets/shaders/voxel_palette.wgsl`
 
 ### Vegetación
+- Biomas según su equivalente real: Normal es bosque templado (robles, abedules,
+  arces, algún árbol viejo o sauce) y Helado es montaña con pinos nevados.
 - Árboles voxel estampados en los chunks de forma determinista (varias especies,
-  roble realista incluido) y pasto denso.
+  roble realista incluido), separados por bloques según el bioma. El
+  roble, el abedul, el arce, el árbol viejo y los árboles muertos salen de un generador común
+  (`trees/organic.rs`, un `Spec` por especie); el sauce llorón
+  (`trees/willow.rs`) es un árbol singular, uno cada ~60 m como mucho.
+- Relleno del suelo en grupos: rocas, troncos caídos, tocones, helechos, cactus
+  barril, agujas de roca y de hielo, árboles muertos (`trees/props.rs`); pasto
+  corto, manchas de pasto alto y de flores (`grass.rs`).
 - Entre ~102 y 205 m, los árboles se dibujan como formas analíticas trazadas por
   rayos (`raycast_trees.rs`). **Más allá de 205 m no hay árboles** (#29).
 - **Archivos**: `src/vegetation/`, `src/voxel/raycast_trees.rs`
@@ -93,7 +101,8 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 
 ### Herramientas de rendimiento
 - Benchmark automático con ruta fija: `python3 scripts/run_benchmark.py`;
-  con `--offscreen` para comparar versiones sin el límite de la pantalla
+  con `--offscreen`, sin el límite de la pantalla
+- Comparar dos versiones: `python3 scripts/compare_versions.py main`
   (`docs/benchmark.md`).
 - Perfilado con Tracy (`--features tracy`) y aislamiento de fragment shaders
   (`docs/profiling.md`, `docs/gpu_profiling.md`).

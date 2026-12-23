@@ -369,7 +369,7 @@ pub fn update_voxel_breaking_system(
     mut chunks: Query<&mut BaseChunk>,
     chunk_map: Res<ChunkMap>,
     mut commands: Commands,
-    mut player_query: Query<&mut Tool, With<Player>>,
+    mut player_query: Query<(&mut Tool, &Transform), With<Player>>,
     mut voxel_diffs: ResMut<VoxelDiffs>,
     drop_assets: Res<DropAssets>,
 ) {
@@ -386,7 +386,7 @@ pub fn update_voxel_breaking_system(
                     // Obtener herramienta para el patron de destruccion
                     let tool_type = player_query
                         .single()
-                        .map(|tool| tool.tool_type)
+                        .map(|(tool, _)| tool.tool_type)
                         .unwrap_or(ToolType::None);
                     let destruction_pattern = tool_type.get_destruction_pattern();
 
@@ -433,19 +433,15 @@ pub fn update_voxel_breaking_system(
                         }
                     }
 
-                    // Un drop por tipo, en el centro del cráter, con la cantidad
-                    // exacta de voxels rotos de ese tipo.
-                    let center = Vec3::new(
-                        (breaking.chunk_pos.x * BASE_CHUNK_SIZE as i32 + breaking.local_pos.x)
-                            as f32
-                            * VOXEL_SIZE,
-                        (breaking.chunk_pos.y * BASE_CHUNK_SIZE as i32 + breaking.local_pos.y)
-                            as f32
-                            * VOXEL_SIZE,
-                        (breaking.chunk_pos.z * BASE_CHUNK_SIZE as i32 + breaking.local_pos.z)
-                            as f32
-                            * VOXEL_SIZE,
-                    );
+                    // Un drop por tipo, en el centro del voxel golpeado (acaba de
+                    // quedar vacío) y despedido hacia el jugador, que es por donde
+                    // el cráter está abierto.
+                    let voxel = breaking.chunk_pos * BASE_CHUNK_SIZE as i32 + breaking.local_pos;
+                    let center = (voxel.as_vec3() + 0.5) * VOXEL_SIZE;
+                    let eject_direction = player_query
+                        .single()
+                        .map(|(_, player)| (player.translation - center).normalize_or(Vec3::Y))
+                        .unwrap_or(Vec3::Y);
                     let mut total_drops = 0;
                     for (id, &count) in drop_counts.iter().enumerate() {
                         if count == 0 {
@@ -458,6 +454,7 @@ pub fn update_voxel_breaking_system(
                             VoxelType::from_u8(id as u8),
                             count,
                             center,
+                            eject_direction,
                             time.elapsed_secs(),
                         );
                     }
@@ -475,7 +472,7 @@ pub fn update_voxel_breaking_system(
                     commands.entity(chunk_entity).insert(DirtyChunk);
 
                     // Danar herramienta del jugador
-                    if let Ok(mut tool) = player_query.single_mut() {
+                    if let Ok((mut tool, _)) = player_query.single_mut() {
                         let broke = tool.damage(1); // 1 punto de durabilidad
                         if broke {
                             info!("Herramienta rota");
@@ -604,5 +601,96 @@ mod remesh_tests {
                 .unwrap()
                 .get_mesh_vertex_buffer_layout(&mut layouts)
         );
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use crate::physics::rapier_integration::RapierVoxelDrop;
+    use crate::voxel::update_chunk_colliders_system;
+    use bevy::time::TimeUpdateStrategy;
+    use bevy_rapier3d::prelude::*;
+    use std::time::Duration;
+
+    /// Suelo de piedra de 2 voxels; el chunk del origen lleva además un tronco
+    /// macizo de radio 7 en el centro.
+    fn floor_chunk(position: IVec3) -> BaseChunk {
+        let mut chunk = BaseChunk {
+            position,
+            voxel_types: Box::new(
+                [[[VoxelType::Air; BASE_CHUNK_SIZE]; BASE_CHUNK_SIZE]; BASE_CHUNK_SIZE],
+            ),
+        };
+        for x in 0..BASE_CHUNK_SIZE {
+            for z in 0..BASE_CHUNK_SIZE {
+                let is_trunk = position == IVec3::ZERO
+                    && (x as i32 - 16).pow(2) + (z as i32 - 16).pow(2) <= 49;
+                chunk.voxel_types[x][0][z] = VoxelType::Stone;
+                chunk.voxel_types[x][1][z] = VoxelType::Stone;
+                if is_trunk {
+                    chunk.voxel_types[x][2..].iter_mut().for_each(|row| row[z] = VoxelType::PineWood);
+                }
+            }
+        }
+        chunk
+    }
+
+    /// Un drop que nace dentro de la madera atraviesa el tronco (el collider es
+    /// una malla hueca) y cae para siempre por debajo del suelo.
+    #[test]
+    fn chopped_wood_stays_above_the_ground() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .add_plugins(RapierPhysicsPlugin::<NoUserData>::default())
+        .init_resource::<VoxelDiffs>()
+        .init_resource::<DropAssets>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(16_667)))
+        .add_systems(
+            Update,
+            (
+                update_voxel_breaking_system,
+                remesh_dirty_chunks_system,
+                update_chunk_colliders_system,
+            ),
+        );
+        let mut map = ChunkMap { chunks: default() };
+        (0..9).map(|i| IVec3::new(i % 3 - 1, 0, i / 3 - 1)).for_each(|pos| {
+            let chunk = floor_chunk(pos);
+            let collider = build_chunk_collider(&chunk).unwrap();
+            let entity = app
+                .world_mut()
+                .spawn((chunk, Transform::default(), ChunkCollider(collider.clone()), collider))
+                .id();
+            map.chunks.insert(pos, entity);
+        });
+        app.insert_resource(map);
+        app.world_mut()
+            .spawn((Player::default(), Tool::new(ToolType::Axe), Transform::from_xyz(3.1, 1.5, 1.6)));
+
+        // Un hachazo cada medio segundo en la cara que ve el jugador (+X), siempre
+        // en madera intacta: 3 columnas × 5 alturas.
+        (0..15).for_each(|hit| {
+            let surface = [IVec3::new(21, 0, 12), IVec3::new(22, 0, 16), IVec3::new(21, 0, 20)];
+            app.world_mut().spawn(VoxelBreaking {
+                chunk_pos: IVec3::ZERO,
+                local_pos: surface[hit % 3] + IVec3::Y * (5 + 5 * (hit as i32 / 3)),
+                progress: 1.0,
+                break_time: 1.0,
+            });
+            (0..30).for_each(|_| app.update());
+        });
+
+        let mut drops = app.world_mut().query_filtered::<&Transform, With<RapierVoxelDrop>>();
+        let heights: Vec<f32> = drops.iter(app.world()).map(|t| t.translation.y).collect();
+        let lost = heights.iter().filter(|y| **y < 0.0).count();
+        assert_eq!((heights.len(), lost), (15, 0));
     }
 }

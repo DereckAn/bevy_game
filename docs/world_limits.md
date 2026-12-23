@@ -14,7 +14,7 @@ loaded area do.
 | Colliders | Only within `PHYSICS_CHUNK_RADIUS = 2` chunks of the player | `src/voxel/chunk_loading.rs` |
 | LOD chunks (surface only) | Out to `CHUNK_LOAD_RADIUS = 64` chunks (~205 m) | `src/voxel/chunk_loading.rs` |
 | Raymarched far terrain | 8 ring levels from 0.4 m cells, reaching ~33 km | `src/voxel/far_terrain.rs` |
-| Vertical range | Chunk Y from -1 to a per-map ceiling: 4 (Normal, Mangrove), 6 (Desert), 20 (Ice, Test, Benchmark). All-air chunks are skipped. | `real_chunk_y_range` in `src/voxel/chunk_loading.rs` |
+| Vertical range | Chunk Y from -1 to a per-map ceiling: 4 (Mangrove), 8 (Desert), 9 (Normal), 23 (Ice, Test, Benchmark). All-air chunks are skipped. | `real_chunk_y_range` in `src/voxel/chunk_loading.rs` |
 
 A chunk column, or a far-terrain column, belongs to the map when its centre
 is inside the rectangle (`is_inside_map`), so both stop at the same edge, within

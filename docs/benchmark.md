@@ -11,7 +11,8 @@ From the repository:
 
 ```sh
 python3 scripts/run_benchmark.py              # in a window, like the real game
-python3 scripts/run_benchmark.py --offscreen  # to compare versions
+python3 scripts/run_benchmark.py --offscreen  # no display limit
+python3 scripts/compare_versions.py main      # main against what you have now
 ```
 
 The script builds the release binary with the `benchmark` feature, opens the game,
@@ -38,6 +39,42 @@ when you know it is current.
 Tests: `python3 -m unittest discover scripts` for the runner, and
 `cargo test --features benchmark benchmark` for the game side. Plain `cargo test`
 does not compile the benchmark.
+
+## Compare two versions
+
+```sh
+python3 scripts/compare_versions.py <old> [<new>]
+```
+
+Each version is a commit, branch or tag; without `<new>` it uses your working tree,
+uncommitted changes included. The command builds both, runs them offscreen in
+old/new/new/old order and prints the change of the median per phase next to the
+**noise**: the difference between two runs of the same version. It says *faster* or
+*slower* only when the change is larger than the noise and larger than 5%.
+
+It takes about 13 minutes plus two builds. Leave the Mac alone meanwhile: another
+game stops the comparison, and a run with a Rust build in it is repeated once.
+
+- Both versions need the offscreen benchmark, added on 2026-12-22. For an older
+  branch, merge `main` into it first.
+- A warning says when the two scenes differ, for example after a flora change. The
+  result is then the cost of the new scene, not of the same scene drawn faster.
+- It covers Rust, shaders and assets, because each version runs with its own files.
+- The first comparison takes longer and uses about 3 GB in `target/compare`, because
+  each version keeps its own Cargo build. Deleting that folder is safe.
+
+Check on 2026-12-22, two versions that differ only in a log message (medians, ms):
+
+| Phase | Old | New | Change | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Idle | 13.87 | 14.45 | +4.1% | 8.5% | no clear change |
+| Walk | 15.92 | 17.05 | +7.1% | 11.6% | no clear change |
+| Turn | 14.87 | 15.67 | +5.4% | 10.7% | no clear change |
+| Return | 19.11 | 20.77 | +8.7% | 9.7% | no clear change |
+
+One of the four runs was slower all along the route, with no warning. So the change
+alone can mislead: read it with the noise, and repeat the comparison when the noise
+is near 10%.
 
 ## When a run counts
 
@@ -97,8 +134,9 @@ frame time in ms; the two runs without Tracy are the same binary:
 
 - **Compare medians.** Between equal runs the median changed 1.5 to 4.9%, but the
   mean up to 25% and p95 up to 143%, because of short bursts of slow frames that
-  do not come from the game. With one run per version, do not trust a median
-  difference under about 5%.
+  do not come from the game. A later pair of
+  equal runs differed by 12% on the median, so do not decide with one run per
+  version: use `compare_versions.py`.
 - **Tracy adds about 6 GB of memory.** Its median frame time was 4 to 7% higher while
   moving and within the noise when idle. That is one Tracy run, so the time cost is
   an estimate.
@@ -278,7 +316,8 @@ The sampled focused idle of New 2 averages 23.10 ms versus old 23.36/23.68 ms;
 that small difference from one compatible new phase is insufficient to establish
 a repeatable gain. No further shader optimization or automatic rollback followed.
 
-The reusable `scripts/compare_raymarch.py` builds a current release binary and
+The reusable `scripts/compare_raymarch.py` (since replaced by
+`compare_versions.py`) builds a current release binary and
 runs isolated snapshots in ABBA order. It takes `--reference <old.wgsl>` and
 `--output <new-directory>`. `run_benchmark.py --asset-root <directory>` allows
 selecting a snapshot containing its own `assets/` directory.

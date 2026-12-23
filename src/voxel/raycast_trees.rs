@@ -36,6 +36,16 @@ struct TreeColors {
     pine_wood: Vec4,
     leaves: Vec4,
     needles: Vec4,
+    white_wood: Vec4,
+    white_leaves: Vec4,
+    cactus: Vec4,
+    birch_wood: Vec4,
+    birch_leaves: Vec4,
+    willow_leaves: Vec4,
+    willow_leaves_deep: Vec4,
+    maple_leaves: Vec4,
+    snow: Vec4,
+    ancient_leaves: Vec4,
 }
 impl Material for TreeMaterial {
     fn vertex_shader() -> ShaderRef {
@@ -79,6 +89,16 @@ impl FromWorld for TreeMaterialHandle {
                         pine_wood: color(VoxelType::PineWood),
                         leaves: color(VoxelType::Leaves),
                         needles: color(VoxelType::PineNeedles),
+                        white_wood: color(VoxelType::WhiteWood),
+                        white_leaves: color(VoxelType::WhiteLeaves),
+                        cactus: color(VoxelType::Cactus),
+                        birch_wood: color(VoxelType::BirchWood),
+                        birch_leaves: color(VoxelType::BirchLeaves),
+                        willow_leaves: color(VoxelType::WillowLeaves),
+                        willow_leaves_deep: color(VoxelType::WillowLeavesDeep),
+                        maple_leaves: color(VoxelType::MapleLeavesOrange),
+                        snow: color(VoxelType::Snow),
+                        ancient_leaves: color(VoxelType::AncientLeaves),
                     },
                 }),
         )
@@ -122,8 +142,10 @@ fn tree_mesh(chunk: &LodChunk, seed: i32, kind: WorldKind) -> Option<Mesh> {
             let Some(tree) = tree_in_cell(x, z, seed, kind) else {
                 continue;
             };
-            if !matches!(tree.kind, TreeKind::Pine | TreeKind::Oak)
-                || tree.world_x < lo.x
+            let Some(shape) = proxy_shape(tree.kind) else {
+                continue;
+            };
+            if tree.world_x < lo.x
                 || tree.world_x >= hi.x
                 || tree.world_z < lo.y
                 || tree.world_z >= hi.y
@@ -137,7 +159,7 @@ fn tree_mesh(chunk: &LodChunk, seed: i32, kind: WorldKind) -> Option<Mesh> {
             append_proxy(
                 Vec3::new(wx, y, wz),
                 tree.height() as f32 * VOXEL_SIZE,
-                tree.kind == TreeKind::Oak,
+                shape,
                 &mut positions,
                 &mut data,
                 &mut species,
@@ -159,30 +181,58 @@ fn tree_mesh(chunk: &LodChunk, seed: i32, kind: WorldKind) -> Option<Mesh> {
     mesh.insert_indices(Indices::U32(indices));
     Some(mesh)
 }
+/// Código de la forma que dibuja el shader (`shape` en `raycast_trees.wgsl`), o
+/// `None` si la especie no se ve a esta distancia.
+fn proxy_shape(kind: TreeKind) -> Option<f32> {
+    match kind {
+        TreeKind::Pine => Some(0.0),
+        TreeKind::Oak => Some(1.0),
+        TreeKind::Maple => Some(2.0),
+        TreeKind::WhiteBirch => Some(3.0),
+        TreeKind::Cactus => Some(4.0),
+        TreeKind::Birch => Some(5.0),
+        TreeKind::Willow => Some(6.0),
+        TreeKind::Ancient => Some(7.0),
+        _ => None,
+    }
+}
+
+/// Media anchura de la caja que rodea la forma, en fracción de la altura.
+fn proxy_half_width(shape: f32) -> f32 {
+    match shape as u32 {
+        1 => 0.45,     // roble
+        2 => 0.42,     // arce
+        5 => 0.28,     // abedul
+        6 | 7 => 0.52, // sauce, árbol viejo
+        _ => 0.23,
+    }
+}
+
 fn append_proxy(
     base: Vec3,
     height: f32,
-    oak: bool,
+    shape: f32,
     p: &mut Vec<[f32; 3]>,
     data: &mut Vec<[f32; 4]>,
     species: &mut Vec<[f32; 2]>,
     indices: &mut Vec<u32>,
 ) {
     let first = p.len() as u32;
+    let w = proxy_half_width(shape);
     // Outward winding, seen from outside; the material rasterizes back faces.
     for v in [
-        Vec3::new(-0.23, 0., -0.23),
-        Vec3::new(0.23, 0., -0.23),
-        Vec3::new(0.23, 0., 0.23),
-        Vec3::new(-0.23, 0., 0.23),
-        Vec3::new(-0.23, 1., -0.23),
-        Vec3::new(0.23, 1., -0.23),
-        Vec3::new(0.23, 1., 0.23),
-        Vec3::new(-0.23, 1., 0.23),
+        Vec3::new(-w, 0., -w),
+        Vec3::new(w, 0., -w),
+        Vec3::new(w, 0., w),
+        Vec3::new(-w, 0., w),
+        Vec3::new(-w, 1., -w),
+        Vec3::new(w, 1., -w),
+        Vec3::new(w, 1., w),
+        Vec3::new(-w, 1., w),
     ] {
         p.push((base + v * height).to_array());
         data.push(base.extend(height).to_array());
-        species.push([if oak { 1.0 } else { 0.0 }, 0.0]);
+        species.push([shape, w]);
     }
     for face in [
         [0, 1, 2, 3],
@@ -201,7 +251,7 @@ mod tests {
     #[test]
     fn proxy_is_outward_and_contains_tree() {
         let (mut p, mut d, mut s, mut i) = (vec![], vec![], vec![], vec![]);
-        append_proxy(Vec3::ZERO, 5., false, &mut p, &mut d, &mut s, &mut i);
+        append_proxy(Vec3::ZERO, 5., 0., &mut p, &mut d, &mut s, &mut i);
         for t in i.chunks_exact(3) {
             let [a, b, c] = [
                 Vec3::from(p[t[0] as usize]),
@@ -221,15 +271,20 @@ mod tests {
             .insert_resource(WorldSeed(42))
             .insert_resource(WorldKind::Normal)
             .add_systems(Update, attach_trees);
+        // Chunk que contiene el primer pino o roble de la semilla 42.
+        let n = BASE_CHUNK_SIZE as i32;
+        let tree = (0..200)
+            .flat_map(|x| (0..200).map(move |z| (x, z)))
+            .filter_map(|(x, z)| tree_in_cell(x, z, 42, WorldKind::Normal))
+            .find(|t| matches!(t.kind, TreeKind::Pine | TreeKind::Oak))
+            .expect("seed 42 has trees");
+        let chunk = IVec3::new(tree.world_x.div_euclid(n), 0, tree.world_z.div_euclid(n));
         let parent = app
             .world_mut()
-            .spawn(LodChunk::new(IVec3::ZERO, LodLevel::Medium))
+            .spawn(LodChunk::new(chunk, LodLevel::Medium))
             .id();
         app.update();
-        let children = app
-            .world()
-            .get::<Children>(parent)
-            .expect("seed 42 has trees");
+        let children = app.world().get::<Children>(parent).expect("tree proxy child");
         assert_eq!(children.len(), 1);
         let child = children[0];
         assert_eq!(

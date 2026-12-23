@@ -17,9 +17,10 @@ fn rgb(c: [f32; 3]) -> Color {
 // VOXEL TYPE ENUM
 // ============================================================================
 
-/// Número de variantes de `VoxelType` (Air=0 .. MangroveLeaves=23). Dimensiona tablas
-/// indexadas por `VoxelType as usize` (materiales de drops, inventario).
-pub const VOXEL_TYPE_COUNT: usize = 24;
+/// Número de variantes de `VoxelType` (Air=0 .. OakLeavesDark=47). Dimensiona tablas
+/// indexadas por `VoxelType as usize` (materiales de drops, inventario). Máximo
+/// 64: el greedy mesher guarda los materiales de cada capa en los bits de un `u64`.
+pub const VOXEL_TYPE_COUNT: usize = 48;
 
 /// Tipo de voxel que representa diferentes materiales del mundo.
 ///
@@ -67,8 +68,8 @@ pub enum VoxelType {
     /// Acículas de pino: como las hojas, pero color propio (verde oscuro).
     PineNeedles = 10,
 
-    /// Hojas de árbol pequeño: como las hojas, pero color propio (verde claro).
-    SmallLeaves = 11,
+    /// Hojas de abedul: como las hojas, pero verde claro.
+    BirchLeaves = 11,
 
     /// Madera de pino: como `Wood`, pero con su propia paleta tonal (más oscura).
     PineWood = 12,
@@ -106,6 +107,78 @@ pub enum VoxelType {
 
     /// Hojas de mangle: copa densa verde vivo.
     MangroveLeaves = 23,
+
+    /// Helecho: planta atravesable, verde fresco.
+    Fern = 24,
+
+    /// Flor roja (amapola), atravesable.
+    RedFlower = 25,
+
+    /// Flor amarilla, atravesable.
+    YellowFlower = 26,
+
+    /// Flor violeta, atravesable.
+    VioletFlower = 27,
+
+    /// Arbusto nevado del bioma helado, atravesable.
+    SnowBush = 28,
+
+    /// Madera de abedul: tronco blanco.
+    BirchWood = 29,
+
+    /// Corteza oscura de abedul: las bandas del tronco.
+    BirchBark = 30,
+
+    /// Hojas de abedul en sombra: la base de las copas.
+    BirchLeavesDark = 31,
+
+    /// Hojas de sauce, techo de la copa. Atravesables, como toda la cortina.
+    WillowLeaves = 32,
+
+    /// Hojas de sauce a media cortina.
+    WillowLeavesMid = 33,
+
+    /// Hojas de sauce en las puntas que cuelgan.
+    WillowLeavesDeep = 34,
+
+    /// Hojas de arce naranjas.
+    MapleLeavesOrange = 35,
+
+    /// Hojas de arce rojas.
+    MapleLeavesRed = 36,
+
+    /// Hojas de arce doradas.
+    MapleLeavesGold = 37,
+
+    /// Hojas de abedul a la luz.
+    BirchLeavesLight = 38,
+
+    /// Hojas de arce en sombra.
+    MapleLeavesDark = 39,
+
+    /// Surcos de la corteza de los troncos marrones.
+    DarkWood = 40,
+
+    /// Hojas del árbol viejo a la luz.
+    AncientLeavesLight = 41,
+
+    /// Hojas del árbol viejo.
+    AncientLeaves = 42,
+
+    /// Hojas del árbol viejo en sombra.
+    AncientLeavesDark = 43,
+
+    /// Musgo que cuelga de las ramas, atravesable.
+    HangingMoss = 44,
+
+    /// Hojas de arbusto a la luz, atravesables.
+    BushLight = 45,
+
+    /// Hojas de roble a la luz.
+    OakLeavesLight = 46,
+
+    /// Hojas de roble en sombra.
+    OakLeavesDark = 47,
 }
 
 // ============================================================================
@@ -264,12 +337,12 @@ impl VoxelType {
                 density: 0.1,
             },
 
-            VoxelType::SmallLeaves => VoxelProperties {
+            VoxelType::BirchLeaves => VoxelProperties {
                 hardness: 0.2,
-                color: rgb(config::SMALL_LEAVES_COLOR),
+                color: rgb(config::BIRCH_LEAVES_COLOR),
                 is_solid: true,
                 drops_self: true,
-                name: "SmallLeaves",
+                name: "BirchLeaves",
                 density: 0.1,
             },
 
@@ -380,6 +453,222 @@ impl VoxelType {
                 name: "MangroveLeaves",
                 density: 0.1,
             },
+
+            VoxelType::Fern => VoxelProperties {
+                hardness: 0.1,
+                color: rgb(config::FERN_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "Fern",
+                density: 0.1,
+            },
+
+            VoxelType::RedFlower => VoxelProperties {
+                hardness: 0.1,
+                color: rgb(config::RED_FLOWER_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "RedFlower",
+                density: 0.1,
+            },
+
+            VoxelType::YellowFlower => VoxelProperties {
+                hardness: 0.1,
+                color: rgb(config::YELLOW_FLOWER_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "YellowFlower",
+                density: 0.1,
+            },
+
+            VoxelType::VioletFlower => VoxelProperties {
+                hardness: 0.1,
+                color: rgb(config::VIOLET_FLOWER_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "VioletFlower",
+                density: 0.1,
+            },
+
+            VoxelType::SnowBush => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::SNOW_BUSH_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "SnowBush",
+                density: 0.1,
+            },
+
+            VoxelType::BirchWood => VoxelProperties {
+                hardness: 2.0,
+                color: rgb(config::BIRCH_WOOD_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "BirchWood",
+                density: 1.5,
+            },
+
+            VoxelType::BirchBark => VoxelProperties {
+                hardness: 2.0,
+                color: rgb(config::BIRCH_BARK_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "BirchBark",
+                density: 1.5,
+            },
+
+            VoxelType::BirchLeavesDark => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::BIRCH_LEAVES_DARK_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "BirchLeavesDark",
+                density: 0.1,
+            },
+
+            VoxelType::WillowLeaves => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::WILLOW_LEAVES_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: true,
+                name: "WillowLeaves",
+                density: 0.1,
+            },
+
+            VoxelType::WillowLeavesMid => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::WILLOW_LEAVES_MID_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: true,
+                name: "WillowLeavesMid",
+                density: 0.1,
+            },
+
+            VoxelType::WillowLeavesDeep => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::WILLOW_LEAVES_DEEP_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: true,
+                name: "WillowLeavesDeep",
+                density: 0.1,
+            },
+
+            VoxelType::MapleLeavesOrange => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::MAPLE_LEAVES_ORANGE_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "MapleLeavesOrange",
+                density: 0.1,
+            },
+
+            VoxelType::MapleLeavesRed => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::MAPLE_LEAVES_RED_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "MapleLeavesRed",
+                density: 0.1,
+            },
+
+            VoxelType::MapleLeavesGold => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::MAPLE_LEAVES_GOLD_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "MapleLeavesGold",
+                density: 0.1,
+            },
+
+            VoxelType::BirchLeavesLight => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::BIRCH_LEAVES_LIGHT_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "BirchLeavesLight",
+                density: 0.1,
+            },
+
+            VoxelType::MapleLeavesDark => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::MAPLE_LEAVES_DARK_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "MapleLeavesDark",
+                density: 0.1,
+            },
+
+            VoxelType::DarkWood => VoxelProperties {
+                hardness: 2.0,
+                color: rgb(config::DARK_WOOD_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "DarkWood",
+                density: 1.5,
+            },
+
+            VoxelType::AncientLeavesLight => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::ANCIENT_LEAVES_LIGHT_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "AncientLeavesLight",
+                density: 0.1,
+            },
+
+            VoxelType::AncientLeaves => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::ANCIENT_LEAVES_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "AncientLeaves",
+                density: 0.1,
+            },
+
+            VoxelType::AncientLeavesDark => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::ANCIENT_LEAVES_DARK_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "AncientLeavesDark",
+                density: 0.1,
+            },
+
+            VoxelType::HangingMoss => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::HANGING_MOSS_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "HangingMoss",
+                density: 0.1,
+            },
+
+            VoxelType::BushLight => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::BUSH_LIGHT_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "BushLight",
+                density: 0.1,
+            },
+
+            VoxelType::OakLeavesLight => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::OAK_LEAVES_LIGHT_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "OakLeavesLight",
+                density: 0.1,
+            },
+
+            VoxelType::OakLeavesDark => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::OAK_LEAVES_DARK_COLOR),
+                is_solid: true,
+                drops_self: true,
+                name: "OakLeavesDark",
+                density: 0.1,
+            },
         }
     }
 
@@ -391,7 +680,7 @@ impl VoxelType {
         !matches!(self, VoxelType::Air)
     }
 
-    /// ¿Bloquea el movimiento? El follaje (pasto/arbustos) se ve pero se
+    /// ¿Bloquea el movimiento? El follaje (pasto/arbustos/flores) se ve pero se
     /// atraviesa, así que el colisionador del chunk lo ignora: es sólido para el
     /// render, no para la física.
     #[inline]
@@ -404,6 +693,16 @@ impl VoxelType {
                     | VoxelType::DesertGrass
                     | VoxelType::DesertBush
                     | VoxelType::Water
+                    | VoxelType::Fern
+                    | VoxelType::RedFlower
+                    | VoxelType::YellowFlower
+                    | VoxelType::VioletFlower
+                    | VoxelType::SnowBush
+                    | VoxelType::WillowLeaves
+                    | VoxelType::WillowLeavesMid
+                    | VoxelType::WillowLeavesDeep
+                    | VoxelType::HangingMoss
+                    | VoxelType::BushLight
             )
     }
 
@@ -439,7 +738,7 @@ impl VoxelType {
             8 => VoxelType::Foliage,
             9 => VoxelType::Bush,
             10 => VoxelType::PineNeedles,
-            11 => VoxelType::SmallLeaves,
+            11 => VoxelType::BirchLeaves,
             12 => VoxelType::PineWood,
             13 => VoxelType::Cactus,
             14 => VoxelType::DesertGrass,
@@ -452,6 +751,30 @@ impl VoxelType {
             21 => VoxelType::Mud,
             22 => VoxelType::MangroveWood,
             23 => VoxelType::MangroveLeaves,
+            24 => VoxelType::Fern,
+            25 => VoxelType::RedFlower,
+            26 => VoxelType::YellowFlower,
+            27 => VoxelType::VioletFlower,
+            28 => VoxelType::SnowBush,
+            29 => VoxelType::BirchWood,
+            30 => VoxelType::BirchBark,
+            31 => VoxelType::BirchLeavesDark,
+            32 => VoxelType::WillowLeaves,
+            33 => VoxelType::WillowLeavesMid,
+            34 => VoxelType::WillowLeavesDeep,
+            35 => VoxelType::MapleLeavesOrange,
+            36 => VoxelType::MapleLeavesRed,
+            37 => VoxelType::MapleLeavesGold,
+            38 => VoxelType::BirchLeavesLight,
+            39 => VoxelType::MapleLeavesDark,
+            40 => VoxelType::DarkWood,
+            41 => VoxelType::AncientLeavesLight,
+            42 => VoxelType::AncientLeaves,
+            43 => VoxelType::AncientLeavesDark,
+            44 => VoxelType::HangingMoss,
+            45 => VoxelType::BushLight,
+            46 => VoxelType::OakLeavesLight,
+            47 => VoxelType::OakLeavesDark,
             _ => VoxelType::Air,
         }
     }
