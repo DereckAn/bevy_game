@@ -63,7 +63,7 @@ impl WorldSeed {
 /// pero las funciones de generación ya reciben `WorldKind` → sin reescritura.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum WorldKind {
-    /// Mundo por defecto: pasto, tierra, robles/pinos.
+    /// Mundo por defecto: bosque templado (robles, abedules, arces, algún sauce).
     #[default]
     Normal,
 

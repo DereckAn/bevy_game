@@ -43,6 +43,9 @@ struct TreeColors {
     birch_leaves: Vec4,
     willow_leaves: Vec4,
     willow_leaves_deep: Vec4,
+    maple_leaves: Vec4,
+    snow: Vec4,
+    ancient_leaves: Vec4,
 }
 impl Material for TreeMaterial {
     fn vertex_shader() -> ShaderRef {
@@ -93,6 +96,9 @@ impl FromWorld for TreeMaterialHandle {
                         birch_leaves: color(VoxelType::BirchLeaves),
                         willow_leaves: color(VoxelType::WillowLeaves),
                         willow_leaves_deep: color(VoxelType::WillowLeavesDeep),
+                        maple_leaves: color(VoxelType::MapleLeavesOrange),
+                        snow: color(VoxelType::Snow),
+                        ancient_leaves: color(VoxelType::AncientLeaves),
                     },
                 }),
         )
@@ -181,18 +187,25 @@ fn proxy_shape(kind: TreeKind) -> Option<f32> {
     match kind {
         TreeKind::Pine => Some(0.0),
         TreeKind::Oak => Some(1.0),
-        TreeKind::SnowyPine => Some(2.0),
+        TreeKind::Maple => Some(2.0),
         TreeKind::WhiteBirch => Some(3.0),
         TreeKind::Cactus => Some(4.0),
         TreeKind::Birch => Some(5.0),
         TreeKind::Willow => Some(6.0),
+        TreeKind::Ancient => Some(7.0),
         _ => None,
     }
 }
 
 /// Media anchura de la caja que rodea la forma, en fracción de la altura.
 fn proxy_half_width(shape: f32) -> f32 {
-    if shape == 6.0 { 0.52 } else { 0.23 }
+    match shape as u32 {
+        1 => 0.45,     // roble
+        2 => 0.42,     // arce
+        5 => 0.28,     // abedul
+        6 | 7 => 0.52, // sauce, árbol viejo
+        _ => 0.23,
+    }
 }
 
 fn append_proxy(

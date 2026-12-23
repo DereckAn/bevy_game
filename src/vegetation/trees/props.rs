@@ -2,7 +2,7 @@
 //! barril. Usan la misma colocación por celdas que los árboles, así que también
 //! salen enteros a través de los bordes de chunk.
 
-use super::oak::oak_template;
+use super::organic::{dead_spec, organic_template};
 use super::voxelize::{
     add_leaf_blob, rand01, voxelize_segment, voxelize_tapered, Clip, Segment, TreeVoxel,
 };
@@ -99,11 +99,12 @@ pub fn stump_template(height: i32, radius: i32) -> Vec<TreeVoxel> {
     voxels
 }
 
-/// Árbol muerto: las ramas del roble sin hojas.
-pub fn dead_tree_template(rng_seed: u32, trunk_height: i32, wood: VoxelType, clip: Clip) -> Vec<TreeVoxel> {
-    let mut voxels = oak_template(rng_seed, trunk_height, clip);
-    voxels.retain(|v| v.voxel_type == VoxelType::Wood);
-    paint(&mut voxels, wood);
+/// Árbol muerto de `height` voxels, con la madera del bioma.
+pub fn dead_tree_template(rng_seed: u32, height: i32, wood: VoxelType, clip: Clip) -> Vec<TreeVoxel> {
+    let mut voxels = organic_template(&dead_spec(), rng_seed, height, clip);
+    if wood != VoxelType::Wood {
+        paint(&mut voxels, wood); // sin surcos: el helado no tiene madera oscura
+    }
     voxels
 }
 

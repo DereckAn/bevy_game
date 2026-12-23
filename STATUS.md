@@ -70,9 +70,12 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 - **Archivos**: `src/voxel/palette_material.rs`, `assets/shaders/voxel_palette.wgsl`
 
 ### Vegetación
+- Biomas según su equivalente real: Normal es bosque templado (robles, abedules,
+  arces, algún árbol viejo o sauce) y Helado es montaña con pinos nevados.
 - Árboles voxel estampados en los chunks de forma determinista (varias especies,
   roble realista incluido), separados por bloques según el bioma. El
-  abedul de cajas (`trees/birch.rs`) sale en tres versiones; el sauce llorón
+  roble, el abedul, el arce, el árbol viejo y los árboles muertos salen de un generador común
+  (`trees/organic.rs`, un `Spec` por especie); el sauce llorón
   (`trees/willow.rs`) es un árbol singular, uno cada ~60 m como mucho.
 - Relleno del suelo en grupos: rocas, troncos caídos, tocones, helechos, cactus
   barril, agujas de roca y de hielo, árboles muertos (`trees/props.rs`); pasto

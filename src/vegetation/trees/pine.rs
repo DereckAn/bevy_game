@@ -1,4 +1,4 @@
-//! Pino: tronco recto que se afina + verticilos de ramas cortas que se acortan
+//! Pino nevado del bioma helado: tronco recto que se afina + verticilos de ramas cortas que se acortan
 //! hacia la cima (silueta cónica), con mechones de hojas en las puntas.
 
 use super::voxelize::{
@@ -65,7 +65,15 @@ pub fn pine_template(rng_seed: u32, trunk_height: i32, clip: Clip) -> Vec<TreeVo
     // 4. Hojas DESPUÉS de la madera. Al estampar (solo sobre aire), la madera gana
     //    los solapes (tronco/ramas visibles) y las hojas rellenan alrededor.
     for (center, radius) in leaf_centers {
+        let first = voxels.len();
         add_leaf_blob(center, radius, VoxelType::PineNeedles, clip, &mut voxels);
+        // Nieve posada en la parte alta de cada mechón.
+        let snow_line = center.y + radius * 0.35;
+        for v in &mut voxels[first..] {
+            if v.offset.y as f32 > snow_line {
+                v.voxel_type = VoxelType::Snow;
+            }
+        }
     }
 
     // El tronco/ramas se rasterizan como `Wood` (helper compartido con el roble);

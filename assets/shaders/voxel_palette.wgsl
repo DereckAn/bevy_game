@@ -15,7 +15,7 @@ const VOXEL_SIZE: f32 = 0.1; // = core::constants::VOXEL_SIZE
 // Hardcodeado aquí (no un uniform) porque el StandardMaterial bindless de Bevy
 // 0.17 descarta bindings de extensión en el grupo 2.
 // ESPEJO de `src/voxel/palette.rs::palette_of` — mantener en sync.
-var<private> SPREADS: array<vec4<f32>, 35> = array<vec4<f32>, 35>(
+var<private> SPREADS: array<vec4<f32>, 48> = array<vec4<f32>, 48>(
     vec4<f32>(0.0, 0.0, 0.0, 0.0),   // 0  Air
     vec4<f32>(0.80, 1.20, 4.0, 0.0), // 1  Dirt
     vec4<f32>(0.60, 1.35, 6.0, 0.0), // 2  Stone
@@ -51,6 +51,19 @@ var<private> SPREADS: array<vec4<f32>, 35> = array<vec4<f32>, 35>(
     vec4<f32>(0.88, 1.12, 4.0, 0.0), // 32 WillowLeaves
     vec4<f32>(0.88, 1.12, 4.0, 0.0), // 33 WillowLeavesMid
     vec4<f32>(0.88, 1.12, 4.0, 0.0), // 34 WillowLeavesDeep
+    vec4<f32>(0.92, 1.08, 4.0, 0.0), // 35 MapleLeavesOrange
+    vec4<f32>(0.92, 1.08, 4.0, 0.0), // 36 MapleLeavesRed
+    vec4<f32>(0.92, 1.08, 4.0, 0.0), // 37 MapleLeavesGold
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 38 BirchLeavesLight
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 39 MapleLeavesDark
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 40 DarkWood
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 41 AncientLeavesLight
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 42 AncientLeaves
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 43 AncientLeavesDark
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 44 HangingMoss
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 45 BushLight
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 46 OakLeavesLight
+    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 47 OakLeavesDark
 );
 
 fn hash01(x: i32, z: i32) -> f32 {
@@ -125,7 +138,7 @@ fn voxel_cell(world_position: vec3<f32>, world_normal: vec3<f32>) -> vec3<f32> {
 // Color de un voxel: `base` (RGB lineal; blanco × sombreado para el pasto) con
 // el tono de la celda según su material `id`.
 fn palette_color(base: vec3<f32>, id: u32, cell: vec3<f32>) -> vec3<f32> {
-    let spread = SPREADS[min(id, 34u)]; // (dark_mul, light_mul, steps, 0)
+    let spread = SPREADS[min(id, 47u)]; // (dark_mul, light_mul, steps, 0)
     let steps = u32(spread.z);
     if (id == GRASS_ID) {
         return base * grass_color(cell);
