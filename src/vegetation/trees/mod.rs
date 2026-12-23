@@ -9,6 +9,7 @@ mod mangrove;
 mod oak;
 mod pine;
 mod placement;
+mod props;
 mod realistic_oak;
 mod voxelize;
 mod white_tree;

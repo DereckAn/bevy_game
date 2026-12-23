@@ -83,3 +83,20 @@ pub const MANGROVE_WOOD_COLOR: [f32; 3] = [0.337, 0.271, 0.204];
 
 /// Copa del mangle: verde vivo.
 pub const MANGROVE_LEAVES_COLOR: [f32; 3] = [0.235, 0.522, 0.196];
+
+// Relleno del suelo entre árboles.
+
+/// Helechos: verde fresco, más claro que los arbustos.
+pub const FERN_COLOR: [f32; 3] = [0.22, 0.48, 0.14];
+
+/// Flores rojas (amapolas).
+pub const RED_FLOWER_COLOR: [f32; 3] = [0.82, 0.14, 0.12];
+
+/// Flores amarillas.
+pub const YELLOW_FLOWER_COLOR: [f32; 3] = [0.95, 0.78, 0.15];
+
+/// Flores violetas.
+pub const VIOLET_FLOWER_COLOR: [f32; 3] = [0.52, 0.30, 0.78];
+
+/// Arbustos nevados: entre la nieve y las copas heladas.
+pub const SNOW_BUSH_COLOR: [f32; 3] = [0.640, 0.710, 0.780];

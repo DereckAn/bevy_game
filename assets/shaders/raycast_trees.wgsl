@@ -7,7 +7,16 @@
 }
 #import voxel::palette::{palette_color, voxel_cell}
 
-struct TreeColors { wood: vec4<f32>, pine_wood: vec4<f32>, leaves: vec4<f32>, needles: vec4<f32> };
+struct TreeColors {
+    wood: vec4<f32>, pine_wood: vec4<f32>, leaves: vec4<f32>, needles: vec4<f32>,
+    white_wood: vec4<f32>, white_leaves: vec4<f32>, cactus: vec4<f32>,
+};
+// Shape codes, = proxy_shape() in raycast_trees.rs.
+// 0 = pine (the default branch).
+const OAK: u32 = 1u;
+const SNOWY_PINE: u32 = 2u;
+const BIRCH: u32 = 3u;
+const CACTUS: u32 = 4u;
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> colors: TreeColors;
 
 struct Vertex {
@@ -20,7 +29,7 @@ struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
     @location(1) @interpolate(flat) tree: vec4<f32>,
-    @location(2) @interpolate(flat) oak: u32,
+    @location(2) @interpolate(flat) shape: u32,
 };
 @vertex
 fn vertex(v: Vertex) -> VertexOutput {
@@ -31,7 +40,7 @@ fn vertex(v: Vertex) -> VertexOutput {
     out.position = view.clip_from_world * world;
     out.world_position = world.xyz;
     out.tree = vec4<f32>(base.xyz, v.tree.w);
-    out.oak = u32(v.species.x);
+    out.shape = u32(v.species.x);
     return out;
 }
 struct Hit { t: f32, normal: vec3<f32>, id: u32 };
@@ -123,14 +132,26 @@ fn fragment(v: VertexOutput) -> FragmentOutput {
     if (offset>=MISS) { discard; }
     let o=camera_o+d*offset;
     var hit: Hit;
-    if (v.oak==1u) {
+    if (v.shape==OAK) {
         hit=box_hit(o,d,vec3<f32>(-0.04,0.0,-0.04),vec3<f32>(0.04,0.4,0.04),3u);
         hit=closer(hit,box_hit(o,d,vec3<f32>(-0.22,0.38,-0.22),vec3<f32>(0.22,0.78,0.22),7u));
+    } else if (v.shape==BIRCH) {
+        // Trunk ~50 voxels, crown radius ~7 around its top.
+        hit=box_hit(o,d,vec3<f32>(-0.035,0.0,-0.035),vec3<f32>(0.035,0.80,0.035),18u);
+        hit=closer(hit,box_hit(o,d,vec3<f32>(-0.10,0.76,-0.10),vec3<f32>(0.10,1.0,0.10),19u));
+    } else if (v.shape==CACTUS) {
+        // Body plus one arm on each side.
+        hit=box_hit(o,d,vec3<f32>(-0.05,0.0,-0.05),vec3<f32>(0.05,1.0,0.05),13u);
+        hit=closer(hit,box_hit(o,d,vec3<f32>(-0.17,0.40,-0.035),vec3<f32>(0.17,0.47,0.035),13u));
+        hit=closer(hit,box_hit(o,d,vec3<f32>(-0.17,0.40,-0.035),vec3<f32>(-0.10,0.82,0.035),13u));
+        hit=closer(hit,box_hit(o,d,vec3<f32>(0.10,0.40,-0.035),vec3<f32>(0.17,0.82,0.035),13u));
     } else {
         hit=box_hit(o,d,vec3<f32>(-0.03,0.0,-0.03),vec3<f32>(0.03,0.35,0.03),12u);
         hit=closer(hit,cone_hit(o,d,0.25,0.58,0.22));
         hit=closer(hit,cone_hit(o,d,0.48,0.80,0.17));
         hit=closer(hit,cone_hit(o,d,0.70,1.00,0.11));
+        // Same silhouette, Ice biome materials.
+        if (v.shape==SNOWY_PINE) { hit.id=select(19u,18u,hit.id==12u); }
     }
     if (hit.t>=MISS) { discard; }
     let world_hit=v.tree.xyz+(o+d*hit.t)*v.tree.w;
@@ -142,6 +163,9 @@ fn fragment(v: VertexOutput) -> FragmentOutput {
         case 3u: { base=colors.wood.rgb; }
         case 12u: { base=colors.pine_wood.rgb; }
         case 7u: { base=colors.leaves.rgb; }
+        case 18u: { base=colors.white_wood.rgb; }
+        case 19u: { base=colors.white_leaves.rgb; }
+        case 13u: { base=colors.cactus.rgb; }
         default: { base=colors.needles.rgb; }
     }
     var pbr=pbr_input_new();

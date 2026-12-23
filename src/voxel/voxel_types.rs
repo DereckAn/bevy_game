@@ -17,9 +17,10 @@ fn rgb(c: [f32; 3]) -> Color {
 // VOXEL TYPE ENUM
 // ============================================================================
 
-/// Número de variantes de `VoxelType` (Air=0 .. MangroveLeaves=23). Dimensiona tablas
-/// indexadas por `VoxelType as usize` (materiales de drops, inventario).
-pub const VOXEL_TYPE_COUNT: usize = 24;
+/// Número de variantes de `VoxelType` (Air=0 .. SnowBush=28). Dimensiona tablas
+/// indexadas por `VoxelType as usize` (materiales de drops, inventario). Máximo
+/// 32: el greedy mesher guarda los materiales de cada capa en los bits de un `u32`.
+pub const VOXEL_TYPE_COUNT: usize = 29;
 
 /// Tipo de voxel que representa diferentes materiales del mundo.
 ///
@@ -106,6 +107,21 @@ pub enum VoxelType {
 
     /// Hojas de mangle: copa densa verde vivo.
     MangroveLeaves = 23,
+
+    /// Helecho: planta atravesable, verde fresco.
+    Fern = 24,
+
+    /// Flor roja (amapola), atravesable.
+    RedFlower = 25,
+
+    /// Flor amarilla, atravesable.
+    YellowFlower = 26,
+
+    /// Flor violeta, atravesable.
+    VioletFlower = 27,
+
+    /// Arbusto nevado del bioma helado, atravesable.
+    SnowBush = 28,
 }
 
 // ============================================================================
@@ -380,6 +396,51 @@ impl VoxelType {
                 name: "MangroveLeaves",
                 density: 0.1,
             },
+
+            VoxelType::Fern => VoxelProperties {
+                hardness: 0.1,
+                color: rgb(config::FERN_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "Fern",
+                density: 0.1,
+            },
+
+            VoxelType::RedFlower => VoxelProperties {
+                hardness: 0.1,
+                color: rgb(config::RED_FLOWER_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "RedFlower",
+                density: 0.1,
+            },
+
+            VoxelType::YellowFlower => VoxelProperties {
+                hardness: 0.1,
+                color: rgb(config::YELLOW_FLOWER_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "YellowFlower",
+                density: 0.1,
+            },
+
+            VoxelType::VioletFlower => VoxelProperties {
+                hardness: 0.1,
+                color: rgb(config::VIOLET_FLOWER_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "VioletFlower",
+                density: 0.1,
+            },
+
+            VoxelType::SnowBush => VoxelProperties {
+                hardness: 0.2,
+                color: rgb(config::SNOW_BUSH_COLOR),
+                is_solid: true, // se renderiza, pero no colisiona (ver is_collidable)
+                drops_self: false,
+                name: "SnowBush",
+                density: 0.1,
+            },
         }
     }
 
@@ -391,7 +452,7 @@ impl VoxelType {
         !matches!(self, VoxelType::Air)
     }
 
-    /// ¿Bloquea el movimiento? El follaje (pasto/arbustos) se ve pero se
+    /// ¿Bloquea el movimiento? El follaje (pasto/arbustos/flores) se ve pero se
     /// atraviesa, así que el colisionador del chunk lo ignora: es sólido para el
     /// render, no para la física.
     #[inline]
@@ -404,6 +465,11 @@ impl VoxelType {
                     | VoxelType::DesertGrass
                     | VoxelType::DesertBush
                     | VoxelType::Water
+                    | VoxelType::Fern
+                    | VoxelType::RedFlower
+                    | VoxelType::YellowFlower
+                    | VoxelType::VioletFlower
+                    | VoxelType::SnowBush
             )
     }
 
@@ -452,6 +518,11 @@ impl VoxelType {
             21 => VoxelType::Mud,
             22 => VoxelType::MangroveWood,
             23 => VoxelType::MangroveLeaves,
+            24 => VoxelType::Fern,
+            25 => VoxelType::RedFlower,
+            26 => VoxelType::YellowFlower,
+            27 => VoxelType::VioletFlower,
+            28 => VoxelType::SnowBush,
             _ => VoxelType::Air,
         }
     }

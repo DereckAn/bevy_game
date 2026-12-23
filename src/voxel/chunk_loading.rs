@@ -719,8 +719,9 @@ fn chunk_is_above_terrain(chunk_pos: IVec3, terrain_gen: &mut TerrainGenerator, 
         return false;
     }
 
-    // Margen de seguridad (~5 voxels) contra picos entre muestras
-    let margin = 0.5;
+    // Margen de seguridad (~5 voxels) contra picos entre muestras, más lo que
+    // asoman el pasto alto y las flores.
+    let margin = 0.5 + crate::vegetation::grass::MAX_GROUND_PLANT_M;
 
     let step = BASE_CHUNK_SIZE / 4; // 0, 8, 16, 24, 32 → 5 muestras por eje
     let mut max_height = f32::MIN;

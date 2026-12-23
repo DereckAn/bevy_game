@@ -36,6 +36,9 @@ struct TreeColors {
     pine_wood: Vec4,
     leaves: Vec4,
     needles: Vec4,
+    white_wood: Vec4,
+    white_leaves: Vec4,
+    cactus: Vec4,
 }
 impl Material for TreeMaterial {
     fn vertex_shader() -> ShaderRef {
@@ -79,6 +82,9 @@ impl FromWorld for TreeMaterialHandle {
                         pine_wood: color(VoxelType::PineWood),
                         leaves: color(VoxelType::Leaves),
                         needles: color(VoxelType::PineNeedles),
+                        white_wood: color(VoxelType::WhiteWood),
+                        white_leaves: color(VoxelType::WhiteLeaves),
+                        cactus: color(VoxelType::Cactus),
                     },
                 }),
         )
@@ -122,8 +128,10 @@ fn tree_mesh(chunk: &LodChunk, seed: i32, kind: WorldKind) -> Option<Mesh> {
             let Some(tree) = tree_in_cell(x, z, seed, kind) else {
                 continue;
             };
-            if !matches!(tree.kind, TreeKind::Pine | TreeKind::Oak)
-                || tree.world_x < lo.x
+            let Some(shape) = proxy_shape(tree.kind) else {
+                continue;
+            };
+            if tree.world_x < lo.x
                 || tree.world_x >= hi.x
                 || tree.world_z < lo.y
                 || tree.world_z >= hi.y
@@ -137,7 +145,7 @@ fn tree_mesh(chunk: &LodChunk, seed: i32, kind: WorldKind) -> Option<Mesh> {
             append_proxy(
                 Vec3::new(wx, y, wz),
                 tree.height() as f32 * VOXEL_SIZE,
-                tree.kind == TreeKind::Oak,
+                shape,
                 &mut positions,
                 &mut data,
                 &mut species,
@@ -159,10 +167,23 @@ fn tree_mesh(chunk: &LodChunk, seed: i32, kind: WorldKind) -> Option<Mesh> {
     mesh.insert_indices(Indices::U32(indices));
     Some(mesh)
 }
+/// Código de la forma que dibuja el shader (`shape` en `raycast_trees.wgsl`), o
+/// `None` si la especie no se ve a esta distancia.
+fn proxy_shape(kind: TreeKind) -> Option<f32> {
+    match kind {
+        TreeKind::Pine => Some(0.0),
+        TreeKind::Oak => Some(1.0),
+        TreeKind::SnowyPine => Some(2.0),
+        TreeKind::WhiteBirch => Some(3.0),
+        TreeKind::Cactus => Some(4.0),
+        _ => None,
+    }
+}
+
 fn append_proxy(
     base: Vec3,
     height: f32,
-    oak: bool,
+    shape: f32,
     p: &mut Vec<[f32; 3]>,
     data: &mut Vec<[f32; 4]>,
     species: &mut Vec<[f32; 2]>,
@@ -182,7 +203,7 @@ fn append_proxy(
     ] {
         p.push((base + v * height).to_array());
         data.push(base.extend(height).to_array());
-        species.push([if oak { 1.0 } else { 0.0 }, 0.0]);
+        species.push([shape, 0.0]);
     }
     for face in [
         [0, 1, 2, 3],
@@ -201,7 +222,7 @@ mod tests {
     #[test]
     fn proxy_is_outward_and_contains_tree() {
         let (mut p, mut d, mut s, mut i) = (vec![], vec![], vec![], vec![]);
-        append_proxy(Vec3::ZERO, 5., false, &mut p, &mut d, &mut s, &mut i);
+        append_proxy(Vec3::ZERO, 5., 0., &mut p, &mut d, &mut s, &mut i);
         for t in i.chunks_exact(3) {
             let [a, b, c] = [
                 Vec3::from(p[t[0] as usize]),

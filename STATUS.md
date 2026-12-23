@@ -71,7 +71,10 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 
 ### Vegetación
 - Árboles voxel estampados en los chunks de forma determinista (varias especies,
-  roble realista incluido) y pasto denso.
+  roble realista incluido), separados por bloques según el bioma.
+- Relleno del suelo en grupos: rocas, troncos caídos, tocones, helechos, cactus
+  barril, agujas de roca y de hielo, árboles muertos (`trees/props.rs`); pasto
+  corto, manchas de pasto alto y de flores (`grass.rs`).
 - Entre ~102 y 205 m, los árboles se dibujan como formas analíticas trazadas por
   rayos (`raycast_trees.rs`). **Más allá de 205 m no hay árboles** (#29).
 - **Archivos**: `src/vegetation/`, `src/voxel/raycast_trees.rs`

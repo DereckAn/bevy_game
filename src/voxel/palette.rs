@@ -52,6 +52,11 @@ pub fn palette_of(voxel_type: VoxelType) -> Option<Palette> {
         VoxelType::Mud => (config::MUD_COLOR, 0.80, 1.20, 4),
         VoxelType::MangroveWood => (config::MANGROVE_WOOD_COLOR, 0.70, 1.25, 5),
         VoxelType::MangroveLeaves => (config::MANGROVE_LEAVES_COLOR, 0.80, 1.15, 4),
+        VoxelType::Fern => (config::FERN_COLOR, 0.75, 1.20, 4),
+        VoxelType::RedFlower => (config::RED_FLOWER_COLOR, 0.85, 1.15, 4),
+        VoxelType::YellowFlower => (config::YELLOW_FLOWER_COLOR, 0.85, 1.10, 4),
+        VoxelType::VioletFlower => (config::VIOLET_FLOWER_COLOR, 0.85, 1.15, 4),
+        VoxelType::SnowBush => (config::SNOW_BUSH_COLOR, 0.85, 1.12, 4),
         _ => return None,
     };
     Some(Palette {
