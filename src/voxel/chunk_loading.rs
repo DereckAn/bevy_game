@@ -17,7 +17,8 @@ use bevy::{
     prelude::*, tasks::{AsyncComputeTaskPool, Task},
 };
 use futures_lite::future;
-use std::collections::{HashSet, VecDeque};
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Radio de carga de chunks (en chunks, no metros)
 /// Aumentado para incluir chunks LOD distantes
@@ -284,7 +285,7 @@ pub fn update_chunk_load_queue(
 
     let radius_sq = CHUNK_LOAD_RADIUS * CHUNK_LOAD_RADIUS;
     let mut to_load_vec: Vec<(IVec3, ChunkType)> = Vec::new();
-    let mut terrain_gen = TerrainGenerator::new(world_seed.0, *world_kind);
+    let mut real_columns: Vec<IVec2> = Vec::new();
 
     // Cada columna del círculo se visita una vez: no hay duplicados que quitar.
     for cx in -CHUNK_LOAD_RADIUS..=CHUNK_LOAD_RADIUS {
@@ -309,23 +310,42 @@ pub fn update_chunk_load_queue(
                 continue;
             }
 
-            // Con el nivel más alto en el mapa, los vacíos de la columna ya están
-            // marcados y lo que falta es geometría. No vale mirar cualquier nivel:
-            // `setup` crea las columnas del spawn solo hasta y=3.
-            let is_classified = chunk_map.chunks.contains_key(&slot(*y_range.end()));
-            let extent = (!is_classified).then(|| ColumnExtent::probe(column, &mut terrain_gen, world_seed.0));
-            for chunk_pos in y_range.clone().map(slot) {
-                if chunk_map.chunks.contains_key(&chunk_pos) {
-                    continue;
-                }
-                // Un chunk modificado por el jugador se genera siempre.
-                let is_empty = extent.as_ref().is_some_and(|e| !e.has_geometry(chunk_pos.y))
-                    && !voxel_diffs.chunks.contains_key(&chunk_pos);
-                if is_empty {
-                    chunk_map.chunks.insert(chunk_pos, commands.spawn(EmptyChunk).id());
-                } else {
-                    to_load_vec.push((chunk_pos, ChunkType::Real));
-                }
+            real_columns.push(column);
+        }
+    }
+
+    // Con el nivel más alto en el mapa, los vacíos de la columna ya están marcados y
+    // lo que falta es geometría. No vale mirar cualquier nivel: `setup` crea las
+    // columnas del spawn solo hasta y=3.
+    let is_classified = |column: &IVec2| {
+        chunk_map.chunks.contains_key(&IVec3::new(column.x, *y_range.end(), column.y))
+    };
+    // En paralelo: con árboles anchos cada sondeo mira cientos de celdas, y en serie
+    // el frame se atascaba al cruzar de chunk.
+    let extents: HashMap<IVec2, ColumnExtent> = real_columns
+        .iter()
+        .copied()
+        .filter(|column| !is_classified(column))
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .map_init(
+            || TerrainGenerator::new(world_seed.0, *world_kind),
+            |terrain_gen, column| (column, ColumnExtent::probe(column, terrain_gen, world_seed.0)),
+        )
+        .collect();
+
+    for column in real_columns {
+        for chunk_pos in y_range.clone().map(|y| IVec3::new(column.x, y, column.y)) {
+            if chunk_map.chunks.contains_key(&chunk_pos) {
+                continue;
+            }
+            // Un chunk modificado por el jugador se genera siempre.
+            let is_empty = extents.get(&column).is_some_and(|e| !e.has_geometry(chunk_pos.y))
+                && !voxel_diffs.chunks.contains_key(&chunk_pos);
+            if is_empty {
+                chunk_map.chunks.insert(chunk_pos, commands.spawn(EmptyChunk).id());
+            } else {
+                to_load_vec.push((chunk_pos, ChunkType::Real));
             }
         }
     }
