@@ -73,13 +73,18 @@ impl RapierVoxelDrop {
     }
 }
 
-/// Spawns a voxel drop with real Rapier physics
+/// Spawns a voxel drop with real Rapier physics.
+///
+/// `world_position` debe ser un hueco vacío: el collider del terreno es una malla
+/// hueca, así que un drop que nace dentro de lo sólido lo atraviesa y se pierde
+/// bajo el mundo. `eject_direction` (unitario) lo saca hacia el jugador.
 pub fn spawn_rapier_voxel_drop(
     commands: &mut Commands,
     drop_assets: &DropAssets,
     voxel_type: VoxelType,
     quantity: u32,
     world_position: Vec3,
+    eject_direction: Vec3,
     current_time: f32,
 ) {
     let properties = voxel_type.properties();
@@ -88,31 +93,20 @@ pub fn spawn_rapier_voxel_drop(
     let cube_mesh = drop_assets.mesh.clone();
     let material = drop_assets.material(voxel_type);
 
-    // ARREGLO: Spawnar drops siempre arriba del voxel destruido
-    let spawn_position = Vec3::new(
-        world_position.x,
-        world_position.y + VOXEL_SIZE * 2.0, // Spawnar 2 voxels arriba
-        world_position.z,
-    );
-
-    // ARREGLO: Velocidad inicial siempre hacia arriba con componentes horizontales menores
-    let initial_velocity = Vec3::new(
-        (rand::random::<f32>() - 0.5) * 2.0, // Reducir velocidad horizontal
-        rand::random::<f32>() * 2.0 + 3.0,   // Velocidad hacia arriba más consistente (3-5 m/s)
-        (rand::random::<f32>() - 0.5) * 2.0, // Reducir velocidad horizontal
-    );
+    let initial_velocity = eject_direction * 2.0;
 
     commands.spawn((
         // Visual components
         Mesh3d(cube_mesh),
         MeshMaterial3d(material),
-        Transform::from_translation(spawn_position), // Usar posición corregida
+        Transform::from_translation(world_position),
         GlobalTransform::default(),
         Visibility::default(),
         // Game logic component
         RapierVoxelDrop::new(voxel_type, quantity, current_time),
         // Rapier physics components
         RigidBody::Dynamic,
+        Ccd::enabled(), // cubo de 8 cm: sin CCD cruza la malla en un paso
         Collider::cuboid(VOXEL_SIZE * 0.4, VOXEL_SIZE * 0.4, VOXEL_SIZE * 0.4),
         // Physics properties based on voxel type
         AdditionalMassProperties::Mass(properties.density),
