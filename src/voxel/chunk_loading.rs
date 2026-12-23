@@ -809,11 +809,12 @@ fn world_pos_to_chunk_pos(world_pos: Vec3) -> IVec3 {
 /// `BaseChunk` mallado o `EmptyChunk`; el terreno lejano usa eso para saber
 /// cuándo una columna está completa.
 pub fn real_chunk_y_range(kind: WorldKind) -> std::ops::RangeInclusive<i32> {
-    // -1 hasta +4 chunks (mejor rendimiento). El desierto tiene dunas más altas
-    // (~19.5 m), así que sube el techo para no recortarlas plano.
+    // Techo = suelo más alto + árbol más alto, en chunks de 3.2 m. Medido:
+    // normal ~10.6 m de suelo + pinos de hasta ~17.7 m (≈28.3 m → y=8);
+    // desierto ~18 m de dunas + cactus de ~7 m (≈25 m → y=7). Uno de margen.
     let y_max = match kind {
-        WorldKind::Desert => 6,
-        WorldKind::Normal => 4,
+        WorldKind::Desert => 8,
+        WorldKind::Normal => 9,
         // Montañas heladas muy altas (~60 m): sube el techo para no recortar picos.
         WorldKind::Ice | WorldKind::Test | WorldKind::Benchmark => 20,
         // Manglar: los islotes son bajos (~2.5 m) pero los robles realistas de la

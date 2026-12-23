@@ -3,7 +3,7 @@
 //! (tronco esbelto y pálido con una pequeña copa nevada).
 
 use super::pine::pine_template;
-use super::voxelize::{add_leaf_blob, TreeVoxel};
+use super::voxelize::{add_leaf_blob, voxelize_tapered, TreeVoxel};
 use crate::voxel::VoxelType;
 use bevy::prelude::*;
 
@@ -22,26 +22,21 @@ pub fn snowy_pine_template(rng_seed: u32, trunk_height: i32) -> Vec<TreeVoxel> {
     voxels
 }
 
-/// Abedul blanco: tronco vertical esbelto de `WhiteWood` con una copa esférica
+/// Abedul blanco: tronco redondo de `WhiteWood` que se afina, con una copa esférica
 /// pequeña de `WhiteLeaves` en la cima. Pura: misma entrada → misma salida.
 pub fn white_birch_template(trunk_height: i32, canopy_radius: i32) -> Vec<TreeVoxel> {
     let mut voxels = Vec::new();
 
-    // Tronco: columna de 2×2 voxeles (≈4 voxeles de grosor) de WhiteWood.
-    for y in 0..trunk_height {
-        for dz in 0..2 {
-            for dx in 0..2 {
-                voxels.push(TreeVoxel {
-                    offset: IVec3::new(dx, y, dz),
-                    voxel_type: VoxelType::WhiteWood,
-                });
-            }
-        }
+    // Tronco redondo que se afina: ~0.5 m de diámetro abajo, ~0.3 m arriba.
+    let top = Vec3::new(0.0, trunk_height as f32, 0.0);
+    voxelize_tapered(Vec3::ZERO, top, 2.5, 1.5, &mut voxels);
+    for v in &mut voxels {
+        v.voxel_type = VoxelType::WhiteWood;
     }
 
-    // Copa: esfera de WhiteLeaves centrada sobre el tronco (centro del 2×2 = 0.5, 0.5).
+    // Copa: esfera de WhiteLeaves sobre el tronco.
     add_leaf_blob(
-        Vec3::new(0.5, trunk_height as f32, 0.5),
+        top,
         canopy_radius as f32,
         VoxelType::WhiteLeaves,
         &mut voxels,

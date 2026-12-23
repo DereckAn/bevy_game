@@ -30,7 +30,10 @@ fn grow(
     voxelize_tapered(start, end, thickness, thickness * 0.7, out);
 
     if depth == 0 {
-        add_leaf_blob(end, 2.5, VoxelType::Leaves, out); // punta → mechón de copa
+        // Mechón proporcional a la última rama: 2.5 en el roble de ~35 voxels,
+        // más grande en los altos para que la copa no quede rala.
+        let leaf_radius = (length * 0.53).max(2.5);
+        add_leaf_blob(end, leaf_radius, VoxelType::Leaves, out); // punta → mechón de copa
         return;
     }
 
