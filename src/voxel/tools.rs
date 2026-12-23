@@ -96,7 +96,7 @@ impl ToolType {
             // Hacha es buena contra madera
             (
                 ToolType::Axe,
-                VoxelType::Wood | VoxelType::PineWood | VoxelType::BirchWood | VoxelType::BirchBark,
+                VoxelType::Wood | VoxelType::PineWood | VoxelType::BirchWood | VoxelType::BirchBark | VoxelType::DarkWood,
             ) => 1.5,
 
             // Pala es buena contra tierra, pasto y arena

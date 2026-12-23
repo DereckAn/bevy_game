@@ -3,11 +3,10 @@
 //! `*_template`, declárala abajo, y añádela al `match` de `place_trees` (y al
 //! `TreeKind`) en `placement.rs`.
 
-mod birch;
 mod bush;
 mod cactus;
 mod mangrove;
-mod oak;
+mod organic;
 mod pine;
 mod placement;
 mod props;

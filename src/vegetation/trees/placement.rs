@@ -5,11 +5,13 @@
 //! Todo es función pura de `(celda, seed)`, así cualquier chunk reconstruye los
 //! mismos árboles → consistentes a través de bordes y regeneraciones.
 
-use super::birch::{birch_reach, birch_template, leafy_bush_template};
 use super::bush::bush_template;
 use super::cactus::{cactus_reach, cactus_template};
 use super::mangrove::mangrove_template;
-use super::oak::oak_template;
+use super::organic::{
+    ancient_spec, birch_spec, dead_spec, leafy_bush_template, maple_spec, oak_spec, organic_reach,
+    organic_template,
+};
 use super::pine::{pine_scale, pine_template};
 use super::props::{
     barrel_cactus_template, boulder_template, dead_tree_template, fern_template, log_template,
@@ -17,7 +19,7 @@ use super::props::{
 };
 use super::realistic_oak::realistic_oak_template;
 use super::voxelize::{Clip, TreeVoxel};
-use super::white_tree::{snowy_pine_template, white_birch_template};
+use super::white_tree::white_birch_template;
 use super::willow::{willow_reach, willow_template};
 use crate::core::constants::{BASE_CHUNK_SIZE, SEA_LEVEL_M, VOXEL_SIZE};
 use crate::core::WorldKind;
@@ -48,8 +50,8 @@ const DESERT_CACTUS_BLOCK: i32 = 8;
 const DESERT_CACTUS_CHANCE: f32 = 0.6;
 const DESERT_BUSH_CHANCE: f32 = 0.03;
 
-/// Helado: un árbol por bloque de 5×5 celdas (6 m).
-const ICE_TREE_BLOCK: i32 = 5;
+/// Helado: un árbol por bloque de 7×7 celdas (8.4 m).
+const ICE_TREE_BLOCK: i32 = 7;
 const ICE_TREE_CHANCE: f32 = 0.8;
 const ICE_BUSH_CHANCE: f32 = 0.04;
 
@@ -75,8 +77,8 @@ const OAK_BLOCK_CELLS: i32 = 8;
 /// con su propio `canopy_reach()`, así que las especies estrechas no pagan por la
 /// anchura del roble.
 ///
-/// 85 = alcance del roble más alto del bioma normal (tronco 100, ~0.85×).
-pub const MAX_CANOPY_RADIUS: i32 = 85;
+/// 115 = alcance del árbol viejo más grande (17 m, ramas en repisa).
+pub const MAX_CANOPY_RADIUS: i32 = 115;
 
 /// Especie de árbol o planta.
 #[derive(Clone, Copy, PartialEq)]
@@ -85,7 +87,6 @@ pub enum TreeKind {
     Oak,
     Bush,
     Cactus,
-    SnowyPine,
     WhiteBirch,
     Mangrove,
     /// Roble con geometría realista (ramas curvas, dominancia apical, copa
@@ -100,10 +101,13 @@ pub enum TreeKind {
     DeadTree,
     Fern,
     BarrelCactus,
-    /// Abedul de copa en cajas (bioma normal), en tres versiones.
+    /// Abedul de hoja verde (bioma normal).
     Birch,
     LeafyBush,
     Willow,
+    Maple,
+    /// Árbol viejo de tronco retorcido, en tres siluetas.
+    Ancient,
 }
 
 /// Un árbol candidato: su columna (x,z) en VOXELS de mundo y su forma.
@@ -121,11 +125,9 @@ impl TreeInstance {
     pub fn height(&self) -> i32 {
         match self.kind {
             // Mechón en la punta (escala con el pino).
-            TreeKind::Pine | TreeKind::SnowyPine => {
+            TreeKind::Pine => {
                 self.trunk_height + (1.6 * pine_scale(self.trunk_height)).ceil() as i32 + 1
             }
-            // Medido sobre la plantilla: ~1.5× el tronco; 1.6× deja margen.
-            TreeKind::Oak => self.trunk_height * 8 / 5,
             TreeKind::Bush => self.canopy_radius, // cúpula de radio = altura
             TreeKind::Cactus => self.trunk_height + 1, // cúpula del cuerpo
             TreeKind::WhiteBirch => self.trunk_height + self.canopy_radius,
@@ -138,9 +140,13 @@ impl TreeInstance {
             TreeKind::RockSpire | TreeKind::IceSpike => self.trunk_height + 1,
             TreeKind::Log | TreeKind::BarrelCactus => self.canopy_radius * 2,
             TreeKind::Stump => self.trunk_height,
-            TreeKind::DeadTree => self.trunk_height * 8 / 5, // como el roble
+            TreeKind::DeadTree => self.trunk_height + 1,
             TreeKind::Fern => self.canopy_radius,
-            TreeKind::Birch | TreeKind::Willow => self.trunk_height + 1,
+            TreeKind::Birch
+            | TreeKind::Maple
+            | TreeKind::Oak
+            | TreeKind::Ancient
+            | TreeKind::Willow => self.trunk_height + 1,
             TreeKind::LeafyBush => self.canopy_radius + 2,
         }
     }
@@ -156,17 +162,19 @@ impl TreeInstance {
             TreeKind::Bush => self.canopy_radius + 1,
             TreeKind::Cactus => cactus_reach(self.trunk_height),
             // Ramificadas: medido sobre la plantilla, no es `canopy_radius`.
-            TreeKind::Pine | TreeKind::SnowyPine => {
+            TreeKind::Pine => {
                 (7.6 * pine_scale(self.trunk_height)).ceil() as i32 + 1
             }
-            // Medido: ~0.77× el tronco (400 semillas); 0.85× deja margen.
-            TreeKind::Oak | TreeKind::DeadTree => (self.trunk_height * 17 + 19) / 20,
+            TreeKind::Oak => organic_reach(&oak_spec(self.rng_seed), self.trunk_height),
+            TreeKind::DeadTree => organic_reach(&dead_spec(), self.trunk_height),
             TreeKind::WhiteBirch => self.canopy_radius + 2,
             TreeKind::Mangrove => self.canopy_radius + 2,
             TreeKind::RealisticOak => MAX_CANOPY_RADIUS,
             TreeKind::RockSpire | TreeKind::IceSpike => 6 + self.trunk_height * 3 / 10,
             TreeKind::Log => self.trunk_height / 2 + self.canopy_radius + 1,
-            TreeKind::Birch => birch_reach(self.trunk_height),
+            TreeKind::Birch => organic_reach(&birch_spec(), self.trunk_height),
+            TreeKind::Maple => organic_reach(&maple_spec(self.rng_seed), self.trunk_height),
+            TreeKind::Ancient => organic_reach(&ancient_spec(self.rng_seed), self.trunk_height),
             TreeKind::Willow => willow_reach(self.trunk_height),
             TreeKind::Boulder
             | TreeKind::Stump
@@ -183,7 +191,7 @@ impl TreeInstance {
         let (seed, height, radius) = (self.rng_seed, self.trunk_height, self.canopy_radius);
         match self.kind {
             TreeKind::Pine => pine_template(seed, height, clip),
-            TreeKind::Oak => oak_template(seed, height, clip),
+            TreeKind::Oak => organic_template(&oak_spec(seed), seed, height, clip),
             TreeKind::Bush => {
                 let bush_type = match world {
                     WorldKind::Desert => VoxelType::DesertBush,
@@ -193,7 +201,6 @@ impl TreeInstance {
                 bush_template(radius, bush_type)
             }
             TreeKind::Cactus => cactus_template(seed, height, clip),
-            TreeKind::SnowyPine => snowy_pine_template(seed, height, clip),
             TreeKind::WhiteBirch => white_birch_template(height, radius, clip),
             TreeKind::Mangrove => mangrove_template(seed, height, clip),
             TreeKind::RealisticOak => realistic_oak_template(seed, height, clip.min, clip.max),
@@ -208,9 +215,11 @@ impl TreeInstance {
             }
             TreeKind::Fern => fern_template(seed, radius),
             TreeKind::BarrelCactus => barrel_cactus_template(radius, clip),
-            TreeKind::Birch => birch_template(seed, height, clip),
+            TreeKind::Birch => organic_template(&birch_spec(), seed, height, clip),
             TreeKind::LeafyBush => leafy_bush_template(seed, radius, clip),
             TreeKind::Willow => willow_template(seed, height, clip),
+            TreeKind::Maple => organic_template(&maple_spec(seed), seed, height, clip),
+            TreeKind::Ancient => organic_template(&ancient_spec(seed), seed, height, clip),
         }
     }
 }
@@ -274,9 +283,9 @@ pub fn tree_in_cell(cell_x: i32, cell_z: i32, seed: i32, kind: WorldKind) -> Opt
     ));
     // Rocas de 0.6 a 3 m de ancho; el cuadrado hace que abunden las pequeñas.
     let boulder = || tree(TreeKind::Boulder, 0, 3 + (unit(h2 >> 16).powi(2) * 12.0) as i32, h2);
-    let dead_tree = || tree(TreeKind::DeadTree, 30 + ((h2 >> 8) % 20) as i32, 0, h2); // ~4–7 m
+    let dead_tree = || tree(TreeKind::DeadTree, 48 + ((h2 >> 8) % 31) as i32, 0, h2); // 5–8 m
 
-    // Normal: árboles grandes separados (uno por bloque) y arbustos sueltos que
+    // Normal (bosque templado): árboles grandes separados (uno por bloque) y arbustos sueltos que
     // se atraviesan. Sin arbolitos: llenaban el suelo de troncos.
     if kind == WorldKind::Normal {
         if let Some(willow) = nearest_block_pick(
@@ -299,9 +308,11 @@ pub fn tree_in_cell(cell_x: i32, cell_z: i32, seed: i32, kind: WorldKind) -> Opt
             if !trees_on || unit(hb >> 16) > NORMAL_TREE_CHANCE {
                 return None;
             }
-            return match h2 % 3 {
-                0 => tree(TreeKind::Pine, 120 + ((h2 >> 8) % 51) as i32, 0, h2), // 12–17 m
-                1 => tree(TreeKind::Oak, 70 + ((h2 >> 8) % 31) as i32, 0, h2),   // ~10–15 m
+            // El árbol viejo es el más detallado y el más caro de dibujar: 1 de cada 10.
+            return match h2 % 10 {
+                0 => tree(TreeKind::Ancient, 125 + ((h2 >> 8) % 46) as i32, 0, h2), // 12.5–17 m
+                1 | 2 => tree(TreeKind::Maple, 90 + ((h2 >> 8) % 41) as i32, 0, h2), // 9–13 m
+                3 | 4 => tree(TreeKind::Oak, 110 + ((h2 >> 8) % 41) as i32, 0, h2), // 11–15 m
                 _ => tree(TreeKind::Birch, 80 + ((h2 >> 8) % 46) as i32, 0, h2), // 8–12.5 m
             };
         }
@@ -359,7 +370,7 @@ pub fn tree_in_cell(cell_x: i32, cell_z: i32, seed: i32, kind: WorldKind) -> Opt
         };
     }
 
-    // Helado: pinos nevados y abedules blancos, uno por bloque.
+    // Helado (montaña con coníferas): sobre todo pinos nevados, algún abedul blanco.
     if kind == WorldKind::Ice {
         let Some(hb) = block_pick(cell_x, cell_z, ICE_TREE_BLOCK, seed ^ 0x254f_f53a) else {
             return match patch {
@@ -376,8 +387,8 @@ pub fn tree_in_cell(cell_x: i32, cell_z: i32, seed: i32, kind: WorldKind) -> Opt
         if !trees_on || unit(hb >> 16) > ICE_TREE_CHANCE {
             return None;
         }
-        return if hb & 1 == 0 {
-            tree(TreeKind::SnowyPine, 40 + ((h2 >> 8) % 20) as i32, 0, h2) // 40..=59
+        return if h2 % 4 != 0 {
+            tree(TreeKind::Pine, 120 + ((h2 >> 8) % 51) as i32, 0, h2) // 12–17 m
         } else {
             tree(TreeKind::WhiteBirch, 40 + ((h2 >> 8) % 21) as i32, 6 + ((h2 >> 16) % 3) as i32, h2)
         };
@@ -733,7 +744,6 @@ mod tests {
             TreeKind::Oak,
             TreeKind::Bush,
             TreeKind::Cactus,
-            TreeKind::SnowyPine,
             TreeKind::WhiteBirch,
             TreeKind::Mangrove,
             TreeKind::RealisticOak,
@@ -747,6 +757,8 @@ mod tests {
             TreeKind::BarrelCactus,
             TreeKind::Birch,
             TreeKind::LeafyBush,
+            TreeKind::Maple,
+            TreeKind::Ancient,
         ];
         assert!(all.iter().all(|kind| trees.contains(kind)));
     }

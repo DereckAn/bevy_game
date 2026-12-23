@@ -816,8 +816,8 @@ pub fn real_chunk_y_range(kind: WorldKind) -> std::ops::RangeInclusive<i32> {
     let y_max = match kind {
         WorldKind::Desert => 8,
         WorldKind::Normal => 9,
-        // Montañas heladas muy altas (~60 m): sube el techo para no recortar picos.
-        WorldKind::Ice | WorldKind::Test | WorldKind::Benchmark => 20,
+        // Montañas heladas: ~55.9 m de suelo + pinos de ~17.7 m (≈73.6 m → y=22).
+        WorldKind::Ice | WorldKind::Test | WorldKind::Benchmark => 23,
         // Manglar: los islotes son bajos (~2.5 m) pero los robles realistas de la
         // tierra seca llegan a ~10 m, así que su copa cae en el chunk y=4. Con
         // techo 3 saldrían decapitados en plano a y=127 voxels.

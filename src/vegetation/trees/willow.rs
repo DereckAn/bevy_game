@@ -3,15 +3,15 @@
 //! verde azulado en las puntas.
 //!
 //! Se construye con bloques de `BLOCK` voxels: cortinas de 1 voxel de ancho
-//! costarían ~9 veces más triángulos (cada hebra tiene sus propias caras).
+//! costarían ~4–5 veces más triángulos (cada hebra tiene sus propias caras).
 
 use super::voxelize::{cell_hash, next_rand, rand01, Clip, TreeVoxel};
 use crate::voxel::VoxelType;
 use bevy::prelude::*;
 use std::f32::consts::TAU;
 
-/// Lado de los bloques, en voxels (30 cm).
-const BLOCK: i32 = 3;
+/// Lado de los bloques, en voxels (20 cm).
+const BLOCK: i32 = 2;
 const BLOCK_F: f32 = BLOCK as f32;
 
 /// Ninguna cortina baja de aquí (voxels sobre la base): no se clavan en el suelo.
