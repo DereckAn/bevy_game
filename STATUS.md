@@ -6,7 +6,7 @@
 ## Resumen
 
 Juego voxel en primera persona construido con Bevy 0.17 + Rapier3D. Mapa
-finito de 5 km × 15 km centrado en el origen, generado desde una semilla, dividido en
+finito de 3 km × 9 km centrado en el origen, generado desde una semilla, dividido en
 chunks de 32³ voxels de 0.1 m. El terreno se dibuja en tres capas: chunks Real
 cerca, chunks LOD (solo superficie) a media distancia y terreno lejano trazado
 por rayos (raymarching) hasta varios kilómetros.
@@ -19,7 +19,7 @@ unos 3–6 ms por frame. Detalle en `docs/benchmark.md`.
 
 El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 
-- **#23** Mapa online de 5×15 km con tres zonas de bioma; voxel de terreno 0.1 m.
+- **#23** Mapa online de 3×9 km con tres zonas de bioma; voxel de terreno 0.1 m.
 - **#29** Árboles grandes y naturales a toda distancia: voxeles talables cerca,
   copias trazadas por rayos lejos.
 - **#36** Proyectiles de largo alcance que cruzan el mapa.
@@ -126,7 +126,7 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 // src/core/constants.rs
 BASE_CHUNK_SIZE = 32        // voxels por lado de chunk
 VOXEL_SIZE = 0.1            // metros por voxel → chunk de 3.2 m
-MAP_HALF_EXTENT_M = (2500, 7500)  // mapa de 5 km (X) × 15 km (Z), centrado
+MAP_HALF_EXTENT_M = (1500, 4500)  // mapa de 3 km (X) × 9 km (Z), centrado
 
 // src/voxel/chunk_loading.rs
 REAL_RADIUS = 32            // chunks Real hasta aquí

@@ -945,9 +945,9 @@ mod tests {
 
     #[test]
     fn chunk_columns_stop_at_the_x_edge_of_the_map() {
-        // Columna 780: centro en 2497.6 m (dentro); 781: 2500.8 m (fuera).
+        // Columna 468: centro en 1499.2 m (dentro); 469: 1502.4 m (fuera).
         let inside = |x| is_inside_map(chunk_column_center(IVec3::new(x, 0, 0)));
-        assert_eq!((inside(780), inside(781), inside(-781), inside(-782)), (true, false, true, false));
+        assert_eq!((inside(468), inside(469), inside(-469), inside(-470)), (true, false, true, false));
     }
 
     /// Mundo de benchmark con el jugador en `player_chunk` y la cola ya calculada.

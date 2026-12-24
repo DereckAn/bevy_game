@@ -890,7 +890,7 @@ mod tests {
 
     #[test]
     fn ground_near_the_map_corner_is_covered_by_exactly_one_tile() {
-        let corner = Vec2::new(2_400.0, 7_400.0);
+        let corner = Vec2::new(1_400.0, 4_400.0);
         let tiles = map_tiles(&level_anchors(corner));
         let uncovered = map_points_around(corner, 3_000.0, 200)
             .into_iter()
@@ -902,14 +902,14 @@ mod tests {
     #[test]
     fn far_tiles_stop_at_the_map_edge() {
         // Sin el filtro, el anillo exterior llega a ~33 km en todas direcciones.
-        let tiles = map_tiles(&level_anchors(Vec2::new(2_400.0, 0.0)));
+        let tiles = map_tiles(&level_anchors(Vec2::new(1_400.0, 0.0)));
         let reaches_past = |key: &TileKey| key.idx.x as f32 * tile_m(key.level) >= MAP_HALF_EXTENT_M.x;
         assert!(!tiles.iter().any(reaches_past));
     }
 
     #[test]
     fn walking_to_the_map_corner_swaps_tiles_without_overlap_or_holes() {
-        let (from, to) = (Vec2::ZERO, Vec2::new(2_450.0, -7_450.0));
+        let (from, to) = (Vec2::ZERO, Vec2::new(1_450.0, -4_450.0));
         let points = map_points_around(to, 8_000.0, 150);
         assert_eq!(coverage_errors_during_move(map_tiles, from, to, &points, 40), 0);
     }

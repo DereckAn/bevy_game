@@ -22,7 +22,7 @@ Dev profile uses opt-level=1 for fast compilation; dependencies compile at opt-l
 
 ### Voxel System (`src/voxel/` — bulk of the codebase)
 
-**Chunk model**: 32x32x32 voxels of 0.1 m per `BaseChunk` (3.2 m), heap-allocated. VoxelType is `#[repr(u8)]` (terrain, vegetation and water materials). Constants in `src/core/constants.rs`. The map is finite: a 5 km (X) × 15 km (Z) rectangle centred on the origin (`MAP_HALF_EXTENT_M`, `is_inside_map`).
+**Chunk model**: 32x32x32 voxels of 0.1 m per `BaseChunk` (3.2 m), heap-allocated. VoxelType is `#[repr(u8)]` (terrain, vegetation and water materials). Constants in `src/core/constants.rs`. The map is finite: a 3 km (X) × 9 km (Z) rectangle centred on the origin (`MAP_HALF_EXTENT_M`, `is_inside_map`).
 
 **Terrain generation pipeline** (async, parallelized with Rayon):
 1. `biomes.rs` — `BiomeGenerator::generate_height(x, z)`: one height per column from FastNoiseLite; relief depends on `WorldKind` (Normal, Desert, Ice, Mangrove, Test, Benchmark), chosen in the menu
@@ -50,7 +50,7 @@ Measured with the automatic benchmark (`python3 scripts/run_benchmark.py`, see `
 
 - `STATUS.md` — Current project state and known issues
 - GitHub Project board **bevy_game** (#14) — the plan and priorities (epics #23 map, #29 trees)
-- `docs/world_limits.md` — World size, load radii, planned 5×15 km map
+- `docs/world_limits.md` — World size, load radii, planned 3×9 km map
 - `docs/chunk_lod_system.md` — Real/LOD streaming and transitions
 - `docs/raymarch_far_terrain_plan.md` — Far-terrain raymarching design
 - `docs/benchmark.md`, `docs/profiling.md`, `docs/gpu_profiling.md` — Measuring performance
