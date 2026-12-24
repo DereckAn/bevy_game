@@ -8,7 +8,7 @@ loaded area do.
 
 | What | Value | Where |
 |---|---|---|
-| Map size | 5 km (X) × 15 km (Z), centred on the origin (`MAP_HALF_EXTENT_M`) | `src/core/constants.rs` |
+| Map size | 3 km (X) × 9 km (Z), centred on the origin (`MAP_HALF_EXTENT_M`) | `src/core/constants.rs` |
 | Chunk | 32³ voxels × 0.1 m = 3.2 m per side | `src/core/constants.rs` |
 | Real chunks (collision, digging) | Within `REAL_RADIUS = 32` chunks (~102 m), unloaded past `REAL_KEEP = 36` | `src/voxel/chunk_loading.rs` |
 | Colliders | Only within `PHYSICS_CHUNK_RADIUS = 2` chunks of the player | `src/voxel/chunk_loading.rs` |
@@ -19,8 +19,8 @@ loaded area do.
 A chunk column, or a far-terrain column, belongs to the map when its centre
 is inside the rectangle (`is_inside_map`), so both stop at the same edge, within
 half a chunk of it. Far-terrain tiles with no column inside the map are not
-created. Centred on the origin, the furthest point is 7.5 km out, where 32-bit
-positions are still precise to about 1 mm.
+created. Centred on the origin, the furthest point (a corner) is about 4.7 km out, where 32-bit
+positions are still precise to about 0.5 mm.
 
 ## Memory
 
@@ -30,7 +30,7 @@ raymarched far terrain stores only heights and materials per column.
 
 ## Planned map (#23)
 
-- Three 5 × 5 km biome zones along the length (#27).
+- Three 3 × 3 km biome zones along the length (#27).
 - View distance about 3–4 km from high ground; far terrain capped to that and
   the map edges (#28).
 - Voxel size stays 0.1 m.
