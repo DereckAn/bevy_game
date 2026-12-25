@@ -2,11 +2,10 @@
 //! Chunks base de 32³ con generacion de terreno optimizada
 //! Incluye sistema de biomas con montañas, valles, llanuras, etc.
 
-use crate::core::{WorldKind, BASE_CHUNK_SIZE, VOXEL_SIZE};
+use crate::core::{WorldKind, BASE_CHUNK_SIZE, SEA_LEVEL_M, VOXEL_SIZE};
 use crate::vegetation::trees::place_trees;
 use crate::voxel::{TerrainGenerator, VoxelType};
 use bevy::prelude::*;
-use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// Chunk base de 32³ (usa heap para evitar stack overflow)
@@ -56,7 +55,7 @@ impl BaseChunk {
     }
 
     /// Generación de terreno con biomas
-    /// Combina FastNoiseLite + Rayon + Sistema de Biomas
+    /// Combina FastNoiseLite + Sistema de Biomas
     /// Optimizado: calcula heightmap una vez por columna XZ (33x33 = 1,089 evaluaciones)
     /// en lugar de por cada voxel (33³ = 35,937 evaluaciones)
     pub fn generate_terrain(&mut self, seed: i32, kind: WorldKind) {
@@ -77,42 +76,8 @@ impl BaseChunk {
             }
         }
 
-        // Paso 2: Calcular tipos de voxel en paralelo a partir de la profundidad.
-        // Se clasifican por PROFUNDIDAD bajo la superficie (pasto/tierra/piedra),
-        // no por altura absoluta, para que la superficie siempre sea excavable.
-        let heightmap_ref = &heightmap;
-        let voxel_types_flat: Vec<VoxelType> = (0..BASE_CHUNK_SIZE.pow(3))
-            .into_par_iter()
-            .map(|idx| {
-                let x = idx % BASE_CHUNK_SIZE;
-                let y = (idx / BASE_CHUNK_SIZE) % BASE_CHUNK_SIZE;
-                let z = idx / (BASE_CHUNK_SIZE * BASE_CHUNK_SIZE);
-
-                let world_y = (chunk_pos.y * BASE_CHUNK_SIZE as i32 + y as i32) as f32 * VOXEL_SIZE;
-                let terrain_height = heightmap_ref[x + z * grid];
-                let depth = terrain_height - world_y;
-
-                let voxel = VoxelType::from_depth(depth, depth, kind);
-                // Manglar: rellena de agua el aire por debajo del nivel del mar
-                // (lagunas costeras + cauces de río tallados por el terreno).
-                if voxel == VoxelType::Air
-                    && kind == WorldKind::Mangrove
-                    && world_y < crate::core::SEA_LEVEL_M
-                {
-                    VoxelType::Water
-                } else {
-                    voxel
-                }
-            })
-            .collect();
-
-        // Copiar tipos de voxel
-        for (idx, voxel_type) in voxel_types_flat.iter().enumerate() {
-            let x = idx % BASE_CHUNK_SIZE;
-            let y = (idx / BASE_CHUNK_SIZE) % BASE_CHUNK_SIZE;
-            let z = idx / (BASE_CHUNK_SIZE * BASE_CHUNK_SIZE);
-            self.voxel_types[x][y][z] = *voxel_type;
-        }
+        // Paso 2: tipos de voxel a partir de la profundidad.
+        self.fill_terrain(&heightmap, kind);
 
         // Paso 3: decoración determinista — estampar árboles/arbustos.
         if crate::vegetation::config::ENABLE_TREES || crate::vegetation::config::ENABLE_BUSHES {
@@ -123,5 +88,76 @@ impl BaseChunk {
         if crate::vegetation::config::ENABLE_GRASS {
             crate::vegetation::grass::place_grass(self, |x, z| heightmap[x + z * grid], seed, kind);
         }
+    }
+
+    /// Rellena los voxels a partir del heightmap 33×33 (`x + z * 33`).
+    ///
+    /// Se clasifican por PROFUNDIDAD bajo la superficie (pasto/tierra/piedra), no
+    /// por altura absoluta, para que la superficie siempre sea excavable.
+    ///
+    /// Secuencial a propósito: cada chunk ya se genera en su propia tarea de fondo,
+    /// y repartir uno solo entre hilos costaba más que rellenarlo.
+    fn fill_terrain(&mut self, heightmap: &[f32], kind: WorldKind) {
+        let grid = BASE_CHUNK_SIZE + 1;
+        let bottom = self.position.y * BASE_CHUNK_SIZE as i32;
+
+        for (x, slice) in self.voxel_types.iter_mut().enumerate() {
+            for (y, row) in slice.iter_mut().enumerate() {
+                let world_y = (bottom + y as i32) as f32 * VOXEL_SIZE;
+                // Manglar: rellena de agua el aire por debajo del nivel del mar
+                // (lagunas costeras + cauces de río tallados por el terreno).
+                let is_flooded = kind == WorldKind::Mangrove && world_y < SEA_LEVEL_M;
+
+                for (z, voxel) in row.iter_mut().enumerate() {
+                    let depth = heightmap[x + z * grid] - world_y;
+                    *voxel = match VoxelType::from_depth(depth, depth, kind) {
+                        VoxelType::Air if is_flooded => VoxelType::Water,
+                        voxel_type => voxel_type,
+                    };
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Chunk en y=0 rellenado con suelo a 0 m, salvo la columna (3, 7), a 2 m.
+    fn chunk_with_one_pillar(kind: WorldKind) -> BaseChunk {
+        let grid = BASE_CHUNK_SIZE + 1;
+        let mut heightmap = vec![0.0; grid * grid];
+        heightmap[3 + 7 * grid] = 2.0;
+        let mut chunk = BaseChunk {
+            voxel_types: Box::new(
+                [[[VoxelType::Air; BASE_CHUNK_SIZE]; BASE_CHUNK_SIZE]; BASE_CHUNK_SIZE],
+            ),
+            position: IVec3::ZERO,
+        };
+        chunk.fill_terrain(&heightmap, kind);
+        chunk
+    }
+
+    #[test]
+    fn each_column_follows_its_own_height() {
+        let chunk = chunk_with_one_pillar(WorldKind::Normal);
+        let solid: Vec<_> = (0..BASE_CHUNK_SIZE)
+            .flat_map(|x| (0..BASE_CHUNK_SIZE).map(move |z| (x, z)))
+            .filter(|&(x, z)| chunk.voxel_types[x][10][z] != VoxelType::Air)
+            .collect();
+        assert_eq!(solid, [(3, 7)]);
+    }
+
+    #[test]
+    fn mangrove_water_stops_at_sea_level() {
+        let chunk = chunk_with_one_pillar(WorldKind::Mangrove);
+        let column: Vec<_> = (8..12).map(|y| chunk.voxel_types[0][y][0].is_water()).collect();
+        assert_eq!(column, [true, true, false, false]);
+    }
+
+    #[test]
+    fn only_the_mangrove_floods_low_ground() {
+        assert!(!chunk_with_one_pillar(WorldKind::Normal).has_water());
     }
 }
