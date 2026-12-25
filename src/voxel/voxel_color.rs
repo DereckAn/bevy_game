@@ -10,7 +10,7 @@ use crate::voxel::VoxelType;
 
 /// Color (RGB lineal) de un vértice. El **alpha lleva el discriminante de
 /// `VoxelType`** (`id/255`): el shader lo usa para leer el rango tonal de ese
-/// material en `SPREADS` y aplicar la variación por fragmento (o dejar el color
+/// material en `spread_of` y aplicar la variación por fragmento (o dejar el color
 /// plano si ese material no tiene paleta).
 ///
 /// El pasto va en blanco: su verde entero (ruido + altura) lo calcula el shader

@@ -53,7 +53,7 @@ distance anyway). Player edits aren't reflected (same as today's LOD).
   baked colours: `voxel_color` returns white for grass (its green comes from
   `grass_color` in the palette shader), returns linear RGB, and uses alpha for
   the material id. The far shader evaluates the palette at the hit cell instead,
-  sharing the WGSL (`SPREADS`, `hash01`, `grass_color`) with
+  sharing the WGSL (`spread_of`, `hash01`, `grass_color`) with
   `palette_extension.wgsl` via a common import, so near and far match.
 - Uniform: tile origin, cell size, level. Shared by all tiles: the near-coverage
   mask (§1.6).

@@ -18,7 +18,7 @@ pub mod frustum_culling;
 pub mod greedy_meshing;
 pub mod lod_chunks;
 pub mod membership;
-// Espejo en Rust de la tabla `SPREADS` del shader de paleta (los valores por
+// Espejo en Rust de la función `spread_of` del shader de paleta (los valores por
 // material). Documentación/spec testeada; el render usa el WGSL, no esto — de ahí
 // el allow.
 #[allow(dead_code)]
