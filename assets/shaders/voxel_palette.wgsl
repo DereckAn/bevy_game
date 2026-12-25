@@ -10,61 +10,62 @@
 
 const VOXEL_SIZE: f32 = 0.1; // = core::constants::VOXEL_SIZE
 
-// Rango tonal por material, indexado por el discriminante de VoxelType. Cada
-// entrada: (dark_mul, light_mul, steps, 0); steps < 1 = material plano.
+// Rango tonal por material, según el discriminante de VoxelType:
+// (dark_mul, light_mul, steps, 0). Los que faltan son planos (steps < 1).
+// Es un `switch` y no un array `var<private>` a propósito: el array encarecía cada
+// píxel según crecía, sobre todo en el terreno lejano; con 48 materiales casi
+// duplicaba el tiempo de frame (ver docs/benchmark.md).
 // Hardcodeado aquí (no un uniform) porque el StandardMaterial bindless de Bevy
 // 0.17 descarta bindings de extensión en el grupo 2.
 // ESPEJO de `src/voxel/palette.rs::palette_of` — mantener en sync.
-var<private> SPREADS: array<vec4<f32>, 48> = array<vec4<f32>, 48>(
-    vec4<f32>(0.0, 0.0, 0.0, 0.0),   // 0  Air
-    vec4<f32>(0.80, 1.20, 4.0, 0.0), // 1  Dirt
-    vec4<f32>(0.60, 1.35, 6.0, 0.0), // 2  Stone
-    vec4<f32>(0.70, 1.25, 5.0, 0.0), // 3  Wood
-    vec4<f32>(0.0, 0.0, 0.0, 0.0),   // 4  Metal
-    vec4<f32>(0.0, 0.0, 0.0, 0.0),   // 5  Grass (verde propio: grass_color)
-    vec4<f32>(0.88, 1.10, 4.0, 0.0), // 6  Sand
-    vec4<f32>(0.80, 1.15, 4.0, 0.0), // 7  Leaves
-    vec4<f32>(0.0, 0.0, 0.0, 0.0),   // 8  Foliage
-    vec4<f32>(0.80, 1.20, 4.0, 0.0), // 9  Bush
-    vec4<f32>(0.80, 1.15, 4.0, 0.0), // 10 PineNeedles
-    vec4<f32>(0.94, 1.06, 4.0, 0.0), // 11 BirchLeaves
-    vec4<f32>(0.70, 1.25, 5.0, 0.0), // 12 PineWood
-    vec4<f32>(0.80, 1.20, 4.0, 0.0), // 13 Cactus
-    vec4<f32>(0.60, 1.20, 5.0, 0.0), // 14 DesertGrass
-    vec4<f32>(0.70, 1.20, 4.0, 0.0), // 15 DesertBush
-    vec4<f32>(0.92, 1.06, 4.0, 0.0), // 16 Snow
-    vec4<f32>(0.85, 1.12, 5.0, 0.0), // 17 Ice
-    vec4<f32>(0.82, 1.10, 5.0, 0.0), // 18 WhiteWood
-    vec4<f32>(0.88, 1.08, 4.0, 0.0), // 19 WhiteLeaves
-    vec4<f32>(0.0, 0.0, 0.0, 0.0),   // 20 Water (malla/material propio, no usa paleta)
-    vec4<f32>(0.80, 1.20, 4.0, 0.0), // 21 Mud
-    vec4<f32>(0.70, 1.25, 5.0, 0.0), // 22 MangroveWood
-    vec4<f32>(0.80, 1.15, 4.0, 0.0), // 23 MangroveLeaves
-    vec4<f32>(0.75, 1.20, 4.0, 0.0), // 24 Fern
-    vec4<f32>(0.85, 1.15, 4.0, 0.0), // 25 RedFlower
-    vec4<f32>(0.85, 1.10, 4.0, 0.0), // 26 YellowFlower
-    vec4<f32>(0.85, 1.15, 4.0, 0.0), // 27 VioletFlower
-    vec4<f32>(0.85, 1.12, 4.0, 0.0), // 28 SnowBush
-    vec4<f32>(0.92, 1.05, 4.0, 0.0), // 29 BirchWood
-    vec4<f32>(0.85, 1.15, 4.0, 0.0), // 30 BirchBark
-    vec4<f32>(0.94, 1.06, 4.0, 0.0), // 31 BirchLeavesDark
-    vec4<f32>(0.88, 1.12, 4.0, 0.0), // 32 WillowLeaves
-    vec4<f32>(0.88, 1.12, 4.0, 0.0), // 33 WillowLeavesMid
-    vec4<f32>(0.88, 1.12, 4.0, 0.0), // 34 WillowLeavesDeep
-    vec4<f32>(0.92, 1.08, 4.0, 0.0), // 35 MapleLeavesOrange
-    vec4<f32>(0.92, 1.08, 4.0, 0.0), // 36 MapleLeavesRed
-    vec4<f32>(0.92, 1.08, 4.0, 0.0), // 37 MapleLeavesGold
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 38 BirchLeavesLight
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 39 MapleLeavesDark
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 40 DarkWood
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 41 AncientLeavesLight
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 42 AncientLeaves
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 43 AncientLeavesDark
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 44 HangingMoss
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 45 BushLight
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 46 OakLeavesLight
-    vec4<f32>(0.80, 1.18, 5.0, 0.0), // 47 OakLeavesDark
-);
+fn spread_of(id: u32) -> vec4<f32> {
+    switch (id) {
+        case 1u: { return vec4<f32>(0.80, 1.20, 4.0, 0.0); } // Dirt
+        case 2u: { return vec4<f32>(0.60, 1.35, 6.0, 0.0); } // Stone
+        case 3u: { return vec4<f32>(0.70, 1.25, 5.0, 0.0); } // Wood
+        case 6u: { return vec4<f32>(0.88, 1.10, 4.0, 0.0); } // Sand
+        case 7u: { return vec4<f32>(0.80, 1.15, 4.0, 0.0); } // Leaves
+        case 9u: { return vec4<f32>(0.80, 1.20, 4.0, 0.0); } // Bush
+        case 10u: { return vec4<f32>(0.80, 1.15, 4.0, 0.0); } // PineNeedles
+        case 11u: { return vec4<f32>(0.94, 1.06, 4.0, 0.0); } // BirchLeaves
+        case 12u: { return vec4<f32>(0.70, 1.25, 5.0, 0.0); } // PineWood
+        case 13u: { return vec4<f32>(0.80, 1.20, 4.0, 0.0); } // Cactus
+        case 14u: { return vec4<f32>(0.60, 1.20, 5.0, 0.0); } // DesertGrass
+        case 15u: { return vec4<f32>(0.70, 1.20, 4.0, 0.0); } // DesertBush
+        case 16u: { return vec4<f32>(0.92, 1.06, 4.0, 0.0); } // Snow
+        case 17u: { return vec4<f32>(0.85, 1.12, 5.0, 0.0); } // Ice
+        case 18u: { return vec4<f32>(0.82, 1.10, 5.0, 0.0); } // WhiteWood
+        case 19u: { return vec4<f32>(0.88, 1.08, 4.0, 0.0); } // WhiteLeaves
+        case 21u: { return vec4<f32>(0.80, 1.20, 4.0, 0.0); } // Mud
+        case 22u: { return vec4<f32>(0.70, 1.25, 5.0, 0.0); } // MangroveWood
+        case 23u: { return vec4<f32>(0.80, 1.15, 4.0, 0.0); } // MangroveLeaves
+        case 24u: { return vec4<f32>(0.75, 1.20, 4.0, 0.0); } // Fern
+        case 25u: { return vec4<f32>(0.85, 1.15, 4.0, 0.0); } // RedFlower
+        case 26u: { return vec4<f32>(0.85, 1.10, 4.0, 0.0); } // YellowFlower
+        case 27u: { return vec4<f32>(0.85, 1.15, 4.0, 0.0); } // VioletFlower
+        case 28u: { return vec4<f32>(0.85, 1.12, 4.0, 0.0); } // SnowBush
+        case 29u: { return vec4<f32>(0.92, 1.05, 4.0, 0.0); } // BirchWood
+        case 30u: { return vec4<f32>(0.85, 1.15, 4.0, 0.0); } // BirchBark
+        case 31u: { return vec4<f32>(0.94, 1.06, 4.0, 0.0); } // BirchLeavesDark
+        case 32u: { return vec4<f32>(0.88, 1.12, 4.0, 0.0); } // WillowLeaves
+        case 33u: { return vec4<f32>(0.88, 1.12, 4.0, 0.0); } // WillowLeavesMid
+        case 34u: { return vec4<f32>(0.88, 1.12, 4.0, 0.0); } // WillowLeavesDeep
+        case 35u: { return vec4<f32>(0.92, 1.08, 4.0, 0.0); } // MapleLeavesOrange
+        case 36u: { return vec4<f32>(0.92, 1.08, 4.0, 0.0); } // MapleLeavesRed
+        case 37u: { return vec4<f32>(0.92, 1.08, 4.0, 0.0); } // MapleLeavesGold
+        case 38u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // BirchLeavesLight
+        case 39u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // MapleLeavesDark
+        case 40u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // DarkWood
+        case 41u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // AncientLeavesLight
+        case 42u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // AncientLeaves
+        case 43u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // AncientLeavesDark
+        case 44u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // HangingMoss
+        case 45u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // BushLight
+        case 46u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // OakLeavesLight
+        case 47u: { return vec4<f32>(0.80, 1.18, 5.0, 0.0); } // OakLeavesDark
+        default: { return vec4<f32>(0.0); }
+    }
+}
 
 fn hash01(x: i32, z: i32) -> f32 {
     var h: u32 = u32(x) * 0x9e3779b9u;
@@ -138,7 +139,7 @@ fn voxel_cell(world_position: vec3<f32>, world_normal: vec3<f32>) -> vec3<f32> {
 // Color de un voxel: `base` (RGB lineal; blanco × sombreado para el pasto) con
 // el tono de la celda según su material `id`.
 fn palette_color(base: vec3<f32>, id: u32, cell: vec3<f32>) -> vec3<f32> {
-    let spread = SPREADS[min(id, 47u)]; // (dark_mul, light_mul, steps, 0)
+    let spread = spread_of(id); // (dark_mul, light_mul, steps, 0)
     let steps = u32(spread.z);
     if (id == GRASS_ID) {
         return base * grass_color(cell);

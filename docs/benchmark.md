@@ -174,6 +174,30 @@ code skips; the final code itself was not benchmarked.
 Not verified: that offscreen can measure an average below 8.3 ms. The cheapest scene
 tried (all three pixel bypasses) took 10.1 ms, against about 14 ms for the full one.
 
+### Palette array in the shader (#82)
+
+The tone range of each material was a `var<private>` array in `voxel_palette.wgsl`,
+shared by near voxels, far terrain and tree proxies. The new plants grew it from 24 to
+48 entries, and the frame time almost doubled. It is now a `switch` with the same
+values. Add new materials as a `case`; do not go back to a `var<private>` array.
+
+2026-12-24, M3 Max on AC power, offscreen, medians in ms, one run per row:
+
+| | Idle | Walk | Load |
+| --- | ---: | ---: | ---: |
+| Before the plants (`ebaeac9`) | 13.8 | 15.7 | 80 s |
+| Same, only the array padded to 48 entries | 26.0 | | |
+| `main` with the array | 25.0 | 37.1 | 62 s |
+| `main` with the array, far terrain pixels skipped | 15.3 | 17.2 | 32 s |
+| `main` with the `switch`, first run | 13.7 | 15.6 | 36 s |
+| `main` with the `switch`, final code | 13.5 | 15.2 | 33 s |
+
+- The padded run was stopped during the idle phase (614 frames).
+- `ebaeac9` is older than #69, so its load time cannot be compared with `main`.
+- Raycast's indexer used about one CPU core during these runs.
+- Why the array is slow was not measured. The likely reason is that it is built again
+  for every pixel, including the far-terrain pixels that hit nothing.
+
 ## Scope and interpretation
 
 This first version tests rendering and chunk streaming. Automation positions the

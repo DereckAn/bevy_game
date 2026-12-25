@@ -16,10 +16,10 @@ const SHADER_PATH: &str = "shaders/palette_extension.wgsl";
 pub type ChunkMaterial = ExtendedMaterial<StandardMaterial, PaletteExtension>;
 
 /// Extensión de paleta. **Sin bindings**: solo intercambia el fragment shader.
-/// El rango tonal por material vive en el WGSL (`SPREADS`), no en un uniform,
+/// El rango tonal por material vive en el WGSL (`spread_of`), no en un uniform,
 /// porque el `StandardMaterial` bindless de Bevy 0.17 descarta los bindings de
 /// extensión en el grupo 2. El vertex alpha lleva el discriminante de `VoxelType`
-/// y el shader indexa `SPREADS` con él.
+/// y el shader lo pasa a `spread_of`.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
 pub struct PaletteExtension {}
 
