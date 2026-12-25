@@ -171,6 +171,35 @@ median: 73 m before, 105 m after, which is the edge of the Real radius.
 The measured build still generated about 200 sky chunks above the spawn that the final
 code skips; the final code itself was not benchmarked.
 
+### Sequential chunk fill (#76)
+
+Each chunk used to fill its voxels with Rayon inside a task that was already in the
+background, through a temporary list. It now fills them directly, in order. All
+44,880 chunks compared (every map kind, two seeds) have the same voxels.
+
+Outside the game, 2,000 chunks on 4 threads (what Bevy uses here) went from about
+200–230 ms to 52–82 ms, depending on the map.
+
+2026-12-24, M3 Max on AC power, offscreen, order before / after / after / before:
+
+| | Before 1 | After 1 | After 2 | Before 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Load time | 76 s | 67 s | 71 s | 64 s |
+| Queue, end of walk | 17,367 | 16,856 | 17,208 | 20,548 |
+| Idle, median ms | 28.94 | 26.52 | 26.13 | 24.93 |
+| Walk, median ms | 32.41 | 31.42 | 30.57 | 33.26 |
+| Return, median ms | 32.87 | 32.76 | 32.75 | 35.45 |
+
+**No clear gain in the game.** The command calls walking faster (−5.6%, noise 2.8%), but
+that is just over its 5% limit and Before 2 had long slow stretches. Load time did not
+change: it follows the 16 loads per frame (36,470 pieces / 16 × 27 ms ≈ 62 s), see #77.
+
+These runs are about twice as slow as the ones of 2026-12-22, before and after the
+change alike, because they were made before the palette array was fixed (#82).
+One run with both changes, the same day: idle 13.49, walk 15.02, return 16.62 ms, load
+32 s. With only the palette fix it was 13.46, 15.19, 16.56 ms and 33 s, so there is still
+no clear gain from this change.
+
 Not verified: that offscreen can measure an average below 8.3 ms. The cheapest scene
 tried (all three pixel bypasses) took 10.1 ms, against about 14 ms for the full one.
 

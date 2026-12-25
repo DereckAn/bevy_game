@@ -24,7 +24,7 @@ Dev profile uses opt-level=1 for fast compilation; dependencies compile at opt-l
 
 **Chunk model**: 32x32x32 voxels of 0.1 m per `BaseChunk` (3.2 m), heap-allocated. VoxelType is `#[repr(u8)]` (terrain, vegetation and water materials). Constants in `src/core/constants.rs`. The map is finite: a 3 km (X) × 9 km (Z) rectangle centred on the origin (`MAP_HALF_EXTENT_M`, `is_inside_map`).
 
-**Terrain generation pipeline** (async, parallelized with Rayon):
+**Terrain generation pipeline** (async, one background task per chunk):
 1. `biomes.rs` — `BiomeGenerator::generate_height(x, z)`: one height per column from FastNoiseLite; relief depends on `WorldKind` (Normal, Desert, Ice, Mangrove, Test, Benchmark), chosen in the menu
 2. `dynamic_chunks.rs` — fills voxels by depth below that height, then stamps trees and grass deterministically
 3. `greedy_meshing.rs` — binary greedy meshing with neighbour borders, so faces between chunks are hidden
