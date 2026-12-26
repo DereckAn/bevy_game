@@ -39,7 +39,7 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 
 ### Chunks Real (cerca, con física)
 - Hasta `REAL_RADIUS` = 32 chunks (~102 m); se descargan pasado `REAL_KEEP` = 36.
-- Generación y mallado asíncronos (`AsyncComputeTaskPool`), hasta 16 chunks por frame.
+- Generación y mallado asíncronos (`AsyncComputeTaskPool`), hasta 64 chunks en vuelo.
 - Colisión solo a `PHYSICS_CHUNK_RADIUS` = 2 chunks del jugador.
 - Chunks enteramente de aire se marcan como vacíos y no se mallan.
 - **Archivo**: `src/voxel/chunk_loading.rs`
@@ -133,7 +133,7 @@ REAL_RADIUS = 32            // chunks Real hasta aquí
 REAL_KEEP = 36              // histéresis de descarga Real → LOD
 CHUNK_LOAD_RADIUS = 64      // borde de los LOD
 CHUNK_UNLOAD_RADIUS = 70
-MAX_CHUNKS_PER_FRAME = 16
+MAX_CHUNKS_IN_FLIGHT = 64   // chunks Real generándose o mallándose
 PHYSICS_CHUNK_RADIUS = 2    // colisores solo cerca del jugador
 
 // src/voxel/far_terrain.rs

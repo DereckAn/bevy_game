@@ -100,8 +100,8 @@ With `--skip-build` that describes the working tree, not necessarily the binary.
 - `mean_ms`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`: frame times of each phase.
 - `over_16_7_ms_share`, `over_33_3_ms_share`: share of slow frames.
 - `queued_max`, `queued_end`, `chunks_end`: chunks waiting to load, and loaded.
-  Loading starts up to 16 chunks **per frame**, so a faster build also loads more of
-  the world. If the queue or chunk count differs between two runs, part of the
+  Loading advances once **per frame** (up to 64 chunks in flight), so a faster build
+  may also load more of the world. If the queue or chunk count differs between two runs, part of the
   frame-time difference comes from loading.
 - `load_s`: time until the map finished loading. `peak_memory_gb`: peak memory.
 
@@ -199,6 +199,44 @@ change alike, because they were made before the palette array was fixed (#82).
 One run with both changes, the same day: idle 13.49, walk 15.02, return 16.62 ms, load
 32 s. With only the palette fix it was 13.46, 15.19, 16.56 ms and 33 s, so there is still
 no clear gain from this change.
+
+### Loading limit: chunks in flight (#77)
+
+Loading started at most 16 pieces per frame. Changing only that number to 32 cut the load
+from 34.3 to 17.0 s, so the cap was the limit; but up to 6,436 generated chunks were
+waiting for their mesh, because only 24 could be completed per frame.
+
+Now at most 64 Real chunks are in flight (generating, waiting or meshing). LOD columns,
+built on the main thread, get 1 ms per frame, and completions are limited only by their
+4 ms budget.
+
+Choosing the limit, 2026-12-25, M3 Max **on battery**, offscreen, one run per row:
+
+| | Load | Walk p50 | Walk p95 | Walk p99 |
+| --- | ---: | ---: | ---: | ---: |
+| 16 per frame | 32.1 s | 15.1 | 17.5 | 32.0 |
+| 64 in flight | 19.7 s | 14.9 | 17.2 | 18.4 |
+| 128 in flight | 11.9 s | 14.5 | 20.1 | 32.2 |
+| 256 in flight | 8.5 s | 14.6 | 24.0 | 32.7 |
+| 16 per frame, repeated | 32.0 s | 15.6 | 36.3 | 51.1 |
+
+Final code against `main`, same day, also on battery, order before / after / after / before:
+
+| | Before 1 | After 1 | After 2 | Before 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Load time | 34.2 s | 20.6 s | 19.8 s | 32.4 s |
+| Queue, end of walk | 3,648 | 137 | 204 | 4,562 |
+| Queue, end of return | 4,962 | 0 | 0 | 5,015 |
+| Walk, median ms | 15.00 | 15.01 | 14.90 | 15.13 |
+| Walk, p95 ms | 16.42 | 17.54 | 17.43 | 17.21 |
+| Walk, p99 ms | 27.14 | 29.77 | 28.39 | 34.48 |
+| Return, p99 ms | 43.78 | 32.56 | 39.50 | 20.02 |
+| Peak memory | 9.0 GB | 8.8 GB | 8.8 GB | 8.9 GB |
+
+**Loading is about 40% faster** and the queue drains while walking. No phase has a clear
+change of the median. Walk p99 is within the spread of the two runs before; p95 may be
+slightly higher, with more chunks loaded along the way. p99 is noisy: idle and turn, with
+almost nothing loading, reached 41 and 50 ms in single runs.
 
 Not verified: that offscreen can measure an average below 8.3 ms. The cheapest scene
 tried (all three pixel bypasses) took 10.1 ms, against about 14 ms for the full one.

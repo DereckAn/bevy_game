@@ -27,11 +27,16 @@ pub const CHUNK_LOAD_RADIUS: i32 = 64;
 /// Radio de descarga de chunks (debe ser mayor que LOAD_RADIUS)
 pub const CHUNK_UNLOAD_RADIUS: i32 = 70;
 
-/// Máximo de chunks cuya GENERACIÓN async se inicia por frame.
+/// Máximo de chunks Real en vuelo: generándose, esperando integración o mallándose.
 ///
-/// Throttle en el origen: menos tareas iniciadas = menos remallado+collider que
-/// integrar después, suavizando el frame time.
-pub const MAX_CHUNKS_PER_FRAME: usize = 16;
+/// Acotar lo que está en vuelo, y no lo que se inicia por frame, mantiene ocupados
+/// los hilos de fondo sin acumular chunks generados sin mesh. Con 128 o 256 carga
+/// antes, pero al caminar hay más frames lentos (ver `docs/benchmark.md`, #77).
+pub const MAX_CHUNKS_IN_FLIGHT: usize = 64;
+
+/// Presupuesto de tiempo (ms) para construir LODs por frame: se hacen en el hilo
+/// principal.
+pub const LOD_BUILD_BUDGET_MS: u64 = 1;
 
 /// Presupuesto de tiempo (ms) para integrar chunks por frame.
 ///
@@ -39,15 +44,6 @@ pub const MAX_CHUNKS_PER_FRAME: usize = 16;
 /// por conteo fijo. Como cada chunk cuesta distinto, un límite de tiempo evita
 /// los picos de frame mucho mejor que "N chunks por frame".
 pub const CHUNK_COMPLETION_BUDGET_MS: u64 = 4;
-
-/// Máximo de tareas de generación a COMPLETAR (integrar) por frame.
-///
-/// Completar implica remallado con vecinos + collider Rapier en el hilo
-/// principal: trabajo caro y síncrono. Acota los tirones cuando muchas tareas
-/// terminan a la vez, PERO debe ser >= MAX_CHUNKS_PER_FRAME para que la
-/// integración no se quede atrás de la generación (si no, se acumulan chunks
-/// generados sin mesh = huecos en el terreno).
-pub const MAX_CHUNK_COMPLETIONS_PER_FRAME: usize = 24;
 
 /// Máximo de chunks a eliminar por frame
 pub const MAX_CHUNKS_TO_UNLOAD_PER_FRAME: usize = 16;
@@ -256,7 +252,7 @@ pub fn teardown_world(
 /// Sistema que detecta cuando el jugador se mueve y actualiza la cola de carga.
 ///
 /// Las posiciones Real sin geometría se marcan `EmptyChunk` aquí mismo y no entran
-/// en la cola: son ~2/3 del rango vertical y gastaban `MAX_CHUNKS_PER_FRAME`.
+/// en la cola: son ~2/3 del rango vertical y retrasaban a los que sí tienen geometría.
 pub fn update_chunk_load_queue(
     mut commands: Commands,
     player_query: Query<&Transform, With<Player>>,
@@ -376,73 +372,82 @@ pub fn load_chunks_system(
     world_seed: Res<WorldSeed>,
     world_kind: Res<WorldKind>,
     voxel_diffs: Res<VoxelDiffs>,
+    tasks_in_flight: Query<(), Or<(With<ChunkGenerationTask>, With<ChunkMeshTask>)>>,
 ) {
     let thread_pool = AsyncComputeTaskPool::get();
     let seed = world_seed.0;
     let kind = *world_kind;
 
-    // Iniciar generación de hasta MAX_CHUNKS_PER_FRAME chunks por frame
-    let chunks_to_load = load_queue.to_load.len().min(MAX_CHUNKS_PER_FRAME);
+    let mut in_flight = tasks_in_flight.iter().count();
+    let start = std::time::Instant::now();
 
-    for _ in 0..chunks_to_load {
-        if let Some((chunk_pos, chunk_type)) = load_queue.to_load.pop_front() {
-            match chunk_type {
-                ChunkType::Real => {
-                    // Verificar que no se haya cargado mientras tanto
-                    if chunk_map.chunks.contains_key(&chunk_pos) {
-                        continue;
-                    }
+    while let Some(&(chunk_pos, chunk_type)) = load_queue.to_load.front() {
+        let is_over_limit = match chunk_type {
+            ChunkType::Real => in_flight >= MAX_CHUNKS_IN_FLIGHT,
+            ChunkType::Lod => start.elapsed() >= std::time::Duration::from_millis(LOD_BUILD_BUDGET_MS),
+        };
+        if is_over_limit {
+            break;
+        }
+        load_queue.to_load.pop_front();
 
-                    // Crear entidad placeholder y marcarla como "en generación"
-                    let chunk_entity = commands.spawn_empty().id();
-                    chunk_map.chunks.insert(chunk_pos, chunk_entity);
-
-                    // Copia los diffs de ESTE chunk antes de lanzar la tarea
-                    let chunk_diffs = voxel_diffs.chunks.get(&chunk_pos).cloned();
-
-                    let task = thread_pool.spawn(async move {
-                        // El mallado de RENDER (con vecinos) se lanza desde
-                        // complete_chunk_generation_system. Aquí, en el hilo de fondo,
-                        // construimos el COLLIDER con un mesh simple solo-colisionable
-                        // (sin vecinos) → saca el trabajo caro del hilo principal.
-                        let _span = info_span!("chunk_generate").entered();
-                        let mut base_chunk = BaseChunk::new(chunk_pos, seed, kind);
-
-                        if let Some(diffs) = &chunk_diffs {
-                            base_chunk.apply_diffs(diffs);
-                        }
-                        let collider = build_chunk_collider(&base_chunk);
-                        (chunk_pos, base_chunk, collider)
-                    });
-
-                    commands
-                        .entity(chunk_entity)
-                        .insert(ChunkGenerationTask { task, chunk_pos });
+        match chunk_type {
+            ChunkType::Real => {
+                // Verificar que no se haya cargado mientras tanto
+                if chunk_map.chunks.contains_key(&chunk_pos) {
+                    continue;
                 }
 
-                ChunkType::Lod => {
-                    // Un LOD por columna: heightmap de superficie (síncrono, barato).
-                    // Vive en `ColumnLods`, NO en `chunk_map`.
-                    let column = IVec2::new(chunk_pos.x, chunk_pos.z);
-                    if column_lods.columns.contains_key(&column) {
-                        continue;
-                    }
+                // Crear entidad placeholder y marcarla como "en generación"
+                let chunk_entity = commands.spawn_empty().id();
+                chunk_map.chunks.insert(chunk_pos, chunk_entity);
 
-                    let delta = chunk_pos - load_queue.last_player_chunk;
-                    let distance_chunks = ((delta.x.pow(2) + delta.z.pow(2)) as f32).sqrt() as i32;
+                // Copia los diffs de ESTE chunk antes de lanzar la tarea
+                let chunk_diffs = voxel_diffs.chunks.get(&chunk_pos).cloned();
 
-                    if let Some(entity) = spawn_column_lod(
-                        &mut commands,
-                        &mut meshes,
-                        &chunk_materials,
-                        chunk_pos,
-                        distance_chunks,
-                        seed,
-                        kind,
-                    ) {
-                        column_lods.columns.insert(column, entity);
-                        load_queue.total_loaded += 1;
+                let task = thread_pool.spawn(async move {
+                    // El mallado de RENDER (con vecinos) se lanza desde
+                    // complete_chunk_generation_system. Aquí, en el hilo de fondo,
+                    // construimos el COLLIDER con un mesh simple solo-colisionable
+                    // (sin vecinos) → saca el trabajo caro del hilo principal.
+                    let _span = info_span!("chunk_generate").entered();
+                    let mut base_chunk = BaseChunk::new(chunk_pos, seed, kind);
+
+                    if let Some(diffs) = &chunk_diffs {
+                        base_chunk.apply_diffs(diffs);
                     }
+                    let collider = build_chunk_collider(&base_chunk);
+                    (chunk_pos, base_chunk, collider)
+                });
+
+                commands
+                    .entity(chunk_entity)
+                    .insert(ChunkGenerationTask { task, chunk_pos });
+                in_flight += 1;
+            }
+
+            ChunkType::Lod => {
+                // Un LOD por columna: heightmap de superficie (síncrono, barato).
+                // Vive en `ColumnLods`, NO en `chunk_map`.
+                let column = IVec2::new(chunk_pos.x, chunk_pos.z);
+                if column_lods.columns.contains_key(&column) {
+                    continue;
+                }
+
+                let delta = chunk_pos - load_queue.last_player_chunk;
+                let distance_chunks = ((delta.x.pow(2) + delta.z.pow(2)) as f32).sqrt() as i32;
+
+                if let Some(entity) = spawn_column_lod(
+                    &mut commands,
+                    &mut meshes,
+                    &chunk_materials,
+                    chunk_pos,
+                    distance_chunks,
+                    seed,
+                    kind,
+                ) {
+                    column_lods.columns.insert(column, entity);
+                    load_queue.total_loaded += 1;
                 }
             }
         }
@@ -520,10 +525,7 @@ pub fn complete_chunk_generation_system(
     let start = std::time::Instant::now();
 
     for (entity, _) in pending {
-        // Cortar por presupuesto de tiempo O por conteo máximo, lo que ocurra primero.
-        if completed_this_frame >= MAX_CHUNK_COMPLETIONS_PER_FRAME
-            || start.elapsed() >= std::time::Duration::from_millis(CHUNK_COMPLETION_BUDGET_MS)
-        {
+        if start.elapsed() >= std::time::Duration::from_millis(CHUNK_COMPLETION_BUDGET_MS) {
             break;
         }
 
@@ -1034,6 +1036,22 @@ mod tests {
         world.run_system_once(update_chunk_load_queue).unwrap();
 
         assert!(is_queued(&world, IVec3::new(0, 1, 0)));
+    }
+
+    #[test]
+    fn loading_stops_at_the_limit_of_chunks_in_flight() {
+        AsyncComputeTaskPool::get_or_init(default);
+        let mut world = world_with_updated_queue(IVec3::new(0, 1, 0));
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<ChunkMaterial>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<ChunkMaterials>();
+
+        world.run_system_once(load_chunks_system).unwrap();
+        world.run_system_once(load_chunks_system).unwrap();
+
+        let in_flight = world.query::<&ChunkGenerationTask>().iter(&world).count();
+        assert_eq!(in_flight, MAX_CHUNKS_IN_FLIGHT);
     }
 
     /// Mundo con un cuerpo dinámico en el origen y dos chunks con collider
