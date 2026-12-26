@@ -56,8 +56,9 @@ use crate::voxel::{
 const SHADER_PATH: &str = "shaders/far_terrain.wgsl";
 /// Celda del nivel 0 (m): 4 voxels. El nivel k usa `0.4 × 2^k`.
 const LEVEL0_CELL_M: f32 = 0.4;
-/// Niveles del clipmap: el último (celda de 51 m) llega a ~30 km.
-const LEVELS: usize = 8;
+/// Niveles del clipmap: el último (celda de 6.4 m) llega a unos 4 km (3.7–4.5 km en
+/// cada eje, según dónde caiga el ancla), la distancia de visión del juego.
+const LEVELS: usize = 5;
 /// Cada nivel cubre [ancla − R, ancla + R) teselas. Par, para que los bordes
 /// caigan sobre teselas enteras del nivel siguiente.
 const RING_RADIUS: i32 = 10;
@@ -838,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn ground_out_to_29_km_is_covered_by_exactly_one_tile() {
+    fn ground_out_to_3_7_km_is_covered_by_exactly_one_tile() {
         // Alcance mínimo garantizado: (R − 1) teselas del último nivel.
         let reach = (RING_RADIUS - 1) as f32 * tile_m(LEVELS - 1);
         assert_eq!(points_not_covered_exactly_once(reach, 280), 0);
@@ -863,8 +864,8 @@ mod tests {
 
     #[test]
     fn long_move_swaps_every_level_without_overlap_or_holes() {
-        let (from, to) = (Vec2::ZERO, Vec2::new(7000.0, -3000.0));
-        let points = grid_around(Vec2::ZERO, 25_000.0, 150);
+        let (from, to) = (Vec2::ZERO, Vec2::new(3000.0, -1500.0));
+        let points = grid_around(Vec2::ZERO, 5_000.0, 150);
         assert_eq!(coverage_errors_during_move(desired_tiles, from, to, &points, 40), 0);
     }
 
@@ -901,7 +902,7 @@ mod tests {
 
     #[test]
     fn far_tiles_stop_at_the_map_edge() {
-        // Sin el filtro, el anillo exterior llega a ~33 km en todas direcciones.
+        // Sin el filtro, el anillo exterior llega a unos 4 km en todas direcciones.
         let tiles = map_tiles(&level_anchors(Vec2::new(1_400.0, 0.0)));
         let reaches_past = |key: &TileKey| key.idx.x as f32 * tile_m(key.level) >= MAP_HALF_EXTENT_M.x;
         assert!(!tiles.iter().any(reaches_past));

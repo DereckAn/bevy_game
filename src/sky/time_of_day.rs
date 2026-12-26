@@ -78,7 +78,7 @@ pub fn setup_sky_camera(mut commands: Commands, cameras: Query<Entity, Added<Cam
     for entity in &cameras {
         commands.entity(entity).insert((
             Atmosphere::EARTH,
-            // El terreno lejano llega a ~30 km; el far plane por defecto (1 km)
+            // El terreno lejano llega a unos 4 km; el far plane por defecto (1 km)
             // lo recortaría. Solo afecta al culling: la proyección de Bevy es
             // reverse-Z infinita, no se pierde precisión de profundidad.
             Projection::Perspective(PerspectiveProjection {
