@@ -43,6 +43,8 @@ distance anyway). Player edits aren't reflected (same as today's LOD).
 | 6 | 25.6 m | 1.6 km | ~16 km |
 | 7 | 51.2 m | 3.3 km | ~33 km |
 
+Since #28 only levels 0–4 are drawn (about 4 km). The original estimate was:
+
 ~8 levels × ≤ ~320 tiles (level 0: 441) ≈ 2,700 tiles, 64² height samples each.
 
 ### 1.3 Per-tile data (GPU)

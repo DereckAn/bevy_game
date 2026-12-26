@@ -238,6 +238,28 @@ change of the median. Walk p99 is within the spread of the two runs before; p95 
 slightly higher, with more chunks loaded along the way. p99 is noisy: idle and turn, with
 almost nothing loading, reached 41 and 50 ms in single runs.
 
+### Far terrain capped at about 4 km (#28)
+
+The rings went from 8 levels (~33 km) to 5 (~4 km). Tiles outside the map were already
+skipped, so this removes few tiles: 8 of 1,308 at the centre of the map, 18 of 796 near
+its ends.
+
+2026-12-25, M3 Max **on battery**, offscreen, order before / after / after / before.
+Medians in ms:
+
+| | Before 1 | After 1 | After 2 | Before 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 13.69 | 13.67 | 13.84 | 13.74 |
+| Walk | 14.97 | 14.91 | 15.19 | 15.31 |
+| Turn | 14.34 | 15.13 | 14.64 | 14.98 |
+| Return | 16.14 | 16.34 | 16.42 | 16.34 |
+| Long view from the map end | 10.45 | 9.37 | 9.30 | 10.03 |
+
+**No clear change on the route**, which stays near the centre. The long view, standing at
+(0, 120, 4400) and looking along the map, is about 9% faster. It was measured with
+temporary code that held the camera there, about 14 s per run, and is not part of the
+benchmark.
+
 Not verified: that offscreen can measure an average below 8.3 ms. The cheapest scene
 tried (all three pixel bypasses) took 10.1 ms, against about 14 ms for the full one.
 

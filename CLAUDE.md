@@ -30,7 +30,7 @@ Dev profile uses opt-level=1 for fast compilation; dependencies compile at opt-l
 3. `greedy_meshing.rs` — binary greedy meshing with neighbour borders, so faces between chunks are hidden
 4. `chunk_loading.rs` — async loading around the player: Real chunks (collision, digging) to `REAL_RADIUS`, surface-only LOD chunks to `CHUNK_LOAD_RADIUS`, gapless Real ↔ LOD swap per column
 
-**Far terrain** (`far_terrain.rs`, `far_terrain/near_coverage.rs`, `raymarch.rs`, `assets/shaders/far_terrain.wgsl`): heightfield tiles raymarched in rings out to ~33 km. A coverage mask gives each chunk column exactly one owner (near meshes or far raymarch). `raymarch.rs` is the CPU reference of the shader, used only by tests.
+**Far terrain** (`far_terrain.rs`, `far_terrain/near_coverage.rs`, `raymarch.rs`, `assets/shaders/far_terrain.wgsl`): heightfield tiles raymarched in rings out to ~4 km. A coverage mask gives each chunk column exactly one owner (near meshes or far raymarch). `raymarch.rs` is the CPU reference of the shader, used only by tests.
 
 **Key resources**: `ChunkMap` (HashMap<IVec3, Entity>), `ColumnLods`, `ChunkLoadQueue`, `VoxelDiffs` (player edits on top of the seed), `ChunkMaterials` (one shared terrain material plus water).
 

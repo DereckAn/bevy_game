@@ -51,7 +51,7 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 
 ### Terreno lejano (raymarching)
 - Anillos de teselas de 64×64 columnas alrededor del jugador; celdas de 0.4 m
-  cerca que se duplican por nivel (8 niveles, hasta ~33 km).
+  cerca que se duplican por nivel (5 niveles, hasta unos 4 km).
 - El shader recorre una pirámide de alturas máximas para saltar espacio vacío.
 - Cada columna de chunk tiene un solo dueño (cerca o lejos) mediante una máscara
   de cobertura, sin solapes ni huecos.
@@ -116,7 +116,6 @@ El plan vive en GitHub (tablero **bevy_game**, proyecto #14):
 | Sin árboles más allá de ~205 m | El bosque desaparece a media distancia (#29) |
 | Frustum culling solo cubre `BaseChunk`, no `LodChunk` | Se dibujan LODs detrás de la cámara |
 | El terreno lejano escribe su propia profundidad | La GPU no puede descartar píxeles ocultos antes de sombrear |
-| El terreno lejano dibuja anillos de hasta ~33 km (recortados al mapa) | Más alcance del necesario para 3–4 km de vista (#28) |
 
 ---
 
@@ -138,7 +137,7 @@ PHYSICS_CHUNK_RADIUS = 2    // colisores solo cerca del jugador
 
 // src/voxel/far_terrain.rs
 LEVEL0_CELL_M = 0.4         // celda más fina del terreno lejano
-LEVELS = 8                  // niveles de anillo
+LEVELS = 5                  // niveles de anillo
 RING_RADIUS = 10            // teselas por lado de cada anillo
 ```
 
